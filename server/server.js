@@ -2,6 +2,10 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import dotenv from "dotenv";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import rateLimit from "express-rate-limit";
+import crypto from "node:crypto";
 
 import pool from "./config/db.js";
 
@@ -16,10 +20,180 @@ app.use(cors({
     credentials: true
 }));
 
-app.use(express.json());
+// Shopify signs the original request bytes; preserve them for webhook verification.
+app.use(express.json({ verify: (req, res, buffer) => { req.rawBody = Buffer.from(buffer); } }));
 
 
 const PORT = process.env.PORT || 5000;
+const roles = ["inventory_supervisor", "chef", "hostess"];
+
+function issueToken(user) {
+    return jwt.sign({ sub: user.id, role: user.role, name: user.full_name }, process.env.JWT_SECRET, { expiresIn: "12h" });
+}
+
+function authenticate(req, res, next) {
+    const token = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7) : null;
+    if (!token) return res.status(401).json({ message: "Please sign in." });
+    try { req.user = jwt.verify(token, process.env.JWT_SECRET); next(); }
+    catch { return res.status(401).json({ message: "Session expired. Please sign in again." }); }
+}
+
+function allow(...allowed) {
+    return (req, res, next) => allowed.includes(req.user.role) ? next() : res.status(403).json({ message: "Your role does not allow this action." });
+}
+
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
+
+app.get("/api/auth/setup-status", async (req, res) => {
+    try {
+        const { rows } = await pool.query("SELECT EXISTS(SELECT 1 FROM users WHERE role = 'inventory_supervisor' AND is_active = TRUE) AS ready");
+        res.json({ setupRequired: !rows[0].ready });
+    } catch (error) { console.error(error); res.status(503).json({ message: "Could not check setup status." }); }
+});
+
+app.post("/api/auth/register", loginLimiter, async (req, res) => {
+    const { fullName, email, password, bootstrapSecret } = req.body || {};
+    if (!fullName?.trim() || !email?.trim() || typeof password !== "string" || password.length < 10 || !bootstrapSecret)
+        return res.status(400).json({ message: "Provide your name, email, a password of at least 10 characters, and setup key." });
+    const suppliedSecret = Buffer.from(String(bootstrapSecret));
+    const configuredSecret = Buffer.from(process.env.BOOTSTRAP_SECRET || "");
+    if (!configuredSecret.length || suppliedSecret.length !== configuredSecret.length || !crypto.timingSafeEqual(suppliedSecret, configuredSecret))
+        return res.status(403).json({ message: "Invalid setup key." });
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        const exists = await client.query("SELECT 1 FROM users WHERE role = 'inventory_supervisor' AND is_active = TRUE LIMIT 1");
+        if (exists.rowCount) { await client.query("ROLLBACK"); return res.status(403).json({ message: "Initial setup is already complete. Ask a supervisor to add your account." }); }
+        const hash = await bcrypt.hash(password, 12);
+        const { rows } = await client.query("INSERT INTO users(full_name,email,password_hash,role) VALUES($1,lower($2),$3,'inventory_supervisor') RETURNING id,full_name,email,role", [fullName.trim(), email.trim(), hash]);
+        await client.query("COMMIT");
+        res.status(201).json({ token: issueToken(rows[0]), user: rows[0] });
+    } catch (error) {
+        await client.query("ROLLBACK");
+        if (error.code === "23505") return res.status(409).json({ message: "An account with that email already exists." });
+        console.error(error); res.status(500).json({ message: "Could not complete setup." });
+    } finally { client.release(); }
+});
+
+app.post("/api/auth/login", loginLimiter, async (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const password = String(req.body?.password || "");
+    try {
+        const { rows } = await pool.query("SELECT id,full_name,email,password_hash,role,is_active FROM users WHERE email=lower($1)", [email]);
+        const user = rows[0];
+        if (!user || !user.is_active || !(await bcrypt.compare(password, user.password_hash))) return res.status(401).json({ message: "Email or password is incorrect." });
+        res.json({ token: issueToken(user), user: { id: user.id, full_name: user.full_name, email: user.email, role: user.role } });
+    } catch (error) { console.error(error); res.status(500).json({ message: "Could not sign in." }); }
+});
+
+app.get("/api/auth/me", authenticate, async (req, res) => {
+    const { rows } = await pool.query("SELECT id,full_name,email,role FROM users WHERE id=$1 AND is_active=TRUE", [req.user.sub]);
+    if (!rows[0]) return res.status(401).json({ message: "Account is inactive." });
+    res.json({ user: rows[0] });
+});
+
+app.get("/api/inventory", authenticate, async (req, res) => {
+    try {
+        const { rows } = await pool.query(`SELECT id,item_name,description,category,unit,quantity,minimum_stock,shopify_variant_id,updated_at
+          FROM inventory_items ORDER BY lower(item_name)`);
+        res.json({ items: rows });
+    } catch (error) { console.error(error); res.status(500).json({ message: "Could not load inventory." }); }
+});
+
+app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (req, res) => {
+    const { itemName, description = "", category = "", unit, quantity, minimumStock = 0, shopifyVariantId = "" } = req.body || {};
+    const qty = Number(quantity), min = Number(minimumStock);
+    if (!itemName?.trim() || !unit?.trim() || !Number.isFinite(qty) || qty < 0 || !Number.isFinite(min) || min < 0)
+        return res.status(400).json({ message: "Enter an item name, unit, and valid non-negative quantities." });
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        const result = await client.query(`INSERT INTO inventory_items(item_name,description,category,unit,quantity,minimum_stock,shopify_variant_id,created_by)
+          VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8) RETURNING *`, [itemName.trim(), description.trim(), category.trim(), unit.trim(), qty, min, String(shopifyVariantId).trim(), req.user.sub]);
+        if (qty > 0) await client.query(`INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,balance_before,balance_after,notes)
+          VALUES($1,$2,'stock_received',$3,0,$3,'Opening stock')`, [result.rows[0].id, req.user.sub, qty]);
+        await client.query("COMMIT"); res.status(201).json({ item: result.rows[0] });
+    } catch (error) { await client.query("ROLLBACK"); if (error.code === "23505") return res.status(409).json({ message: "That Shopify variant is already linked." }); console.error(error); res.status(500).json({ message: "Could not add item." }); }
+    finally { client.release(); }
+});
+
+app.post("/api/inventory/:id/receive", authenticate, allow("inventory_supervisor"), async (req, res) => {
+    const amount = Number(req.body?.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ message: "Amount received must be greater than zero." });
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        const { rows } = await client.query("SELECT * FROM inventory_items WHERE id=$1 FOR UPDATE", [req.params.id]);
+        if (!rows[0]) { await client.query("ROLLBACK"); return res.status(404).json({ message: "Item not found." }); }
+        const before = Number(rows[0].quantity), after = before + amount;
+        await client.query("UPDATE inventory_items SET quantity=$2,updated_at=NOW() WHERE id=$1", [req.params.id, after]);
+        await client.query("INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,balance_before,balance_after) VALUES($1,$2,'stock_received',$3,$4,$5)", [req.params.id, req.user.sub, amount, before, after]);
+        await client.query("COMMIT"); res.json({ quantity: after });
+    } catch (error) { await client.query("ROLLBACK"); console.error(error); res.status(500).json({ message: "Could not receive stock." }); }
+    finally { client.release(); }
+});
+
+app.post("/api/inventory/:id/withdraw", authenticate, allow("chef"), async (req, res) => {
+    const amount = Number(req.body?.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ message: "Amount taken must be greater than zero." });
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        const { rows } = await client.query("SELECT * FROM inventory_items WHERE id=$1 FOR UPDATE", [req.params.id]);
+        if (!rows[0]) { await client.query("ROLLBACK"); return res.status(404).json({ message: "Item not found." }); }
+        const before = Number(rows[0].quantity);
+        if (amount > before) { await client.query("ROLLBACK"); return res.status(409).json({ message: "Amount taken cannot exceed available stock." }); }
+        const after = before - amount;
+        await client.query("UPDATE inventory_items SET quantity=$2,updated_at=NOW() WHERE id=$1", [req.params.id, after]);
+        await client.query("INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,balance_before,balance_after) VALUES($1,$2,'stock_withdrawn',$3,$4,$5)", [req.params.id, req.user.sub, amount, before, after]);
+        await client.query("COMMIT"); res.json({ quantity: after });
+    } catch (error) { await client.query("ROLLBACK"); console.error(error); res.status(500).json({ message: "Could not record usage." }); }
+    finally { client.release(); }
+});
+
+app.post("/api/staff", authenticate, allow("inventory_supervisor"), async (req, res) => {
+    const { fullName, email, password, role } = req.body || {};
+    if (!fullName?.trim() || !email?.trim() || typeof password !== "string" || password.length < 10 || !roles.includes(role))
+        return res.status(400).json({ message: "Provide a name, email, password (10+ characters), and valid staff role." });
+    try {
+        const hash = await bcrypt.hash(password, 12);
+        const { rows } = await pool.query("INSERT INTO users(full_name,email,password_hash,role) VALUES($1,lower($2),$3,$4) RETURNING id,full_name,email,role", [fullName.trim(), email.trim(), hash, role]);
+        res.status(201).json({ user: rows[0] });
+    } catch (error) { if (error.code === "23505") return res.status(409).json({ message: "That email is already registered." }); console.error(error); res.status(500).json({ message: "Could not create staff account." }); }
+});
+
+// Shopify Admin webhook: orders/paid. Match line item variant_id to inventory_items.shopify_variant_id.
+app.post("/api/webhooks/shopify/orders-paid", async (req, res) => {
+    const secret = process.env.SHOPIFY_WEBHOOK_SECRET;
+    const signature = req.get("X-Shopify-Hmac-Sha256") || "";
+    if (!secret || !req.rawBody) return res.status(503).send("Webhook is not configured");
+    const expected = crypto.createHmac("sha256", secret).update(req.rawBody).digest("base64");
+    const a = Buffer.from(signature), b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).send("Invalid signature");
+    const order = req.body, orderId = String(order?.id || "");
+    if (!orderId) return res.status(400).send("Missing order id");
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        const claimed = await client.query("INSERT INTO shopify_processed_orders(order_id) VALUES($1) ON CONFLICT DO NOTHING RETURNING order_id", [orderId]);
+        if (!claimed.rowCount) { await client.query("COMMIT"); return res.status(200).send("Already processed"); }
+        for (const line of order.line_items || []) {
+            if (!line.variant_id || !Number(line.quantity)) continue;
+            const found = await client.query("SELECT id,quantity,unit FROM inventory_items WHERE shopify_variant_id=$1 FOR UPDATE", [String(line.variant_id)]);
+            if (!found.rows[0]) continue;
+            const item = found.rows[0], used = Number(line.quantity), before = Number(item.quantity);
+            if (used > before) throw new Error(`Insufficient stock for linked variant ${line.variant_id}`);
+            const after = before - used;
+            // Shopify quantity is measured in product units; use 1:1 deduction for the linked stock unit.
+            await client.query("UPDATE inventory_items SET quantity=$2,updated_at=NOW() WHERE id=$1", [item.id, after]);
+            const actor = await client.query("SELECT id FROM users WHERE role='inventory_supervisor' AND is_active=TRUE ORDER BY created_at LIMIT 1");
+            if (actor.rows[0]) await client.query(`INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,balance_before,balance_after,notes,reference_id)
+              VALUES($1,$2,'order_deduction',$3,$4,$5,'Shopify paid order',$6)`, [item.id, actor.rows[0].id, used, before, after, orderId]);
+        }
+        await client.query("COMMIT"); res.status(200).send("Order inventory updated");
+    } catch (error) { await client.query("ROLLBACK"); console.error("Shopify order deduction failed:", error.message); res.status(500).send("Order deduction failed"); }
+    finally { client.release(); }
+});
 
 
 // API HOMEPAGE
