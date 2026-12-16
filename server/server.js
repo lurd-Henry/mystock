@@ -132,7 +132,12 @@ app.get("/api/inventory", authenticate, async (req, res) => {
             shopify_variant_id,updated_at
           FROM inventory_items WHERE team_id=$1 ORDER BY lower(item_name)`, [req.user.teamId]);
         res.json({ items: rows });
-    } catch (error) { console.error(error); res.status(500).json({ message: "Could not load inventory." }); }
+    } catch (error) {
+        console.error("Could not load inventory:", { code: error.code, message: error.message });
+        if (error.code === "42703" || error.code === "42P01") return res.status(503).json({ message: "The inventory database is behind the app version. Apply migrations 003 and 004 in Neon, then reload." });
+        if (error.code === "28P01" || error.code === "3D000" || error.code === "ECONNREFUSED" || error.code === "ETIMEDOUT") return res.status(503).json({ message: "The API cannot connect to Neon. Check DATABASE_URL in the Render API service environment." });
+        res.status(500).json({ message: "Could not load inventory. Check the backend logs for the database error." });
+    }
 });
 
 app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (req, res) => {
@@ -331,7 +336,9 @@ app.get("/", (req, res) => {
 
 // DATABASE CONNECTION TEST
 app.get("/api/health", async (req, res) => {
-
+    if (!process.env.DATABASE_URL) {
+        return res.status(503).json({ success: false, database: "Not configured", message: "Set DATABASE_URL to the Neon connection string in Render." });
+    }
     try {
 
         const result = await pool.query(`
@@ -347,12 +354,13 @@ app.get("/api/health", async (req, res) => {
 
     } catch (error) {
 
-        console.error("Database connection failed:", error.message);
+        console.error("Database connection failed:", { code: error.code, message: error.message });
 
         res.status(503).json({
             success: false,
             database: "Disconnected",
-            message: "Database connection failed"
+            code: error.code || "CONNECTION_ERROR",
+            message: "Database connection failed. Verify DATABASE_URL and the Neon database status."
         });
 
     }
