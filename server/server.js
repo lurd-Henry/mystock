@@ -123,18 +123,19 @@ app.get("/api/auth/me", authenticate, async (req, res) => {
 
 app.get("/api/inventory", authenticate, async (req, res) => {
     try {
-        const { rows } = await pool.query(`SELECT id,special_id,item_name,description,category,storage_location,unit,quantity,minimum_stock,unit_value,
-            ROUND(quantity * unit_value,2) AS total_value,
-            CASE WHEN quantity=0 THEN 'Out of Stock'
-                 WHEN minimum_stock>0 AND quantity/minimum_stock<0.5 THEN 'Low on Stock'
+        const { rows } = await pool.query(`SELECT inventory_items.*,
+            ROUND(inventory_items.quantity * inventory_items.unit_value,2) AS total_value,
+            CASE WHEN inventory_items.quantity=0 THEN 'Out of Stock'
+                 WHEN inventory_items.minimum_stock>0 AND inventory_items.quantity/inventory_items.minimum_stock<0.5 THEN 'Low on Stock'
                  ELSE 'In Stock' END AS stock_status,
-            CASE WHEN minimum_stock>0 THEN ROUND(quantity/minimum_stock*100,1) ELSE NULL END AS stock_percentage,
-            shopify_variant_id,updated_at
-          FROM inventory_items WHERE team_id=$1 ORDER BY lower(item_name)`, [req.user.teamId]);
+            CASE WHEN inventory_items.minimum_stock>0 THEN ROUND(inventory_items.quantity/inventory_items.minimum_stock*100,1) ELSE NULL END AS stock_percentage
+          FROM inventory_items
+          WHERE inventory_items.team_id=$1
+          ORDER BY lower(COALESCE(inventory_items.category,'Uncategorized')), lower(inventory_items.item_name)`, [req.user.teamId]);
         res.json({ items: rows });
     } catch (error) {
         console.error("Could not load inventory:", { code: error.code, message: error.message });
-        if (error.code === "42703" || error.code === "42P01") return res.status(503).json({ message: "The inventory database is behind the app version. Apply migrations 003 and 004 in Neon, then reload." });
+        if (error.code === "42703" || error.code === "42P01") return res.status(503).json({ message: "The inventory database is missing columns or tables required by this app. Apply pending migrations 001–004 in order in Neon, then reload." });
         if (error.code === "28P01" || error.code === "3D000" || error.code === "ECONNREFUSED" || error.code === "ETIMEDOUT") return res.status(503).json({ message: "The API cannot connect to Neon. Check DATABASE_URL in the Render API service environment." });
         res.status(500).json({ message: "Could not load inventory. Check the backend logs for the database error." });
     }
@@ -159,7 +160,7 @@ app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (r
         console.error("Could not add inventory item:", { code: error.code, constraint: error.constraint, message: error.message });
         if (error.code === "23505" && error.constraint?.includes("special_id")) return res.status(409).json({ message: "That special ID is already in use in this team." });
         if (error.code === "23505") return res.status(409).json({ message: "That Shopify variant is already linked to an item." });
-        if (error.code === "42703" || error.code === "42P01") return res.status(503).json({ message: "The database is missing the latest inventory migration. Apply migrations 003 and 004, then try again." });
+        if (error.code === "42703" || error.code === "42P01") return res.status(503).json({ message: "The database is missing columns or tables required by this app. Apply any pending migrations 001–004 in order in Neon, then try again." });
         if (error.code === "23502") return res.status(409).json({ message: "Your session or database setup is out of date. Sign out and sign in again after updating the database." });
         res.status(500).json({ message: "Could not add item. Check the backend logs for the database error." });
     }
