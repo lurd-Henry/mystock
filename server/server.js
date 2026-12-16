@@ -16,7 +16,7 @@ const app = express();
 app.use(helmet());
 
 app.use(cors({
-    origin: process.env.CLIENT_URL || "https://mystock-chi.vercel.app",
+    origin: process.env.CLIENT_URL || "https://mystock-gmpr.onrender.com",
     credentials: true
 }));
 
@@ -40,6 +40,12 @@ function authenticate(req, res, next) {
 
 function allow(...allowed) {
     return (req, res, next) => allowed.includes(req.user.role) ? next() : res.status(403).json({ message: "Your role does not allow this action." });
+}
+
+function isRestockDay(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ""))) return false;
+    const date = new Date(`${value}T00:00:00Z`);
+    return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0, 10) === value && [1, 4].includes(date.getUTCDay());
 }
 
 const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
@@ -117,26 +123,41 @@ app.get("/api/auth/me", authenticate, async (req, res) => {
 
 app.get("/api/inventory", authenticate, async (req, res) => {
     try {
-        const { rows } = await pool.query(`SELECT id,item_name,description,category,unit,quantity,minimum_stock,shopify_variant_id,updated_at
+        const { rows } = await pool.query(`SELECT id,special_id,item_name,description,category,storage_location,unit,quantity,minimum_stock,unit_value,
+            ROUND(quantity * unit_value,2) AS total_value,
+            CASE WHEN quantity=0 THEN 'Out of Stock'
+                 WHEN minimum_stock>0 AND quantity/minimum_stock<0.5 THEN 'Low on Stock'
+                 ELSE 'In Stock' END AS stock_status,
+            CASE WHEN minimum_stock>0 THEN ROUND(quantity/minimum_stock*100,1) ELSE NULL END AS stock_percentage,
+            shopify_variant_id,updated_at
           FROM inventory_items WHERE team_id=$1 ORDER BY lower(item_name)`, [req.user.teamId]);
         res.json({ items: rows });
     } catch (error) { console.error(error); res.status(500).json({ message: "Could not load inventory." }); }
 });
 
 app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (req, res) => {
-    const { itemName, description = "", category = "", unit, quantity, minimumStock = 0, shopifyVariantId = "" } = req.body || {};
-    const qty = Number(quantity), min = Number(minimumStock);
-    if (!itemName?.trim() || !unit?.trim() || !Number.isFinite(qty) || qty < 0 || !Number.isFinite(min) || min < 0)
-        return res.status(400).json({ message: "Enter an item name, unit, and valid non-negative quantities." });
+    const { specialId = "", itemName, description = "", category = "", storageLocation = "", unit, quantity, minimumStock = 0, unitValue = 0, shopifyVariantId = "" } = req.body || {};
+    const qty = Number(quantity), min = Number(minimumStock), price = Number(unitValue);
+    if (!itemName?.trim() || !unit?.trim() || String(specialId).trim().length > 40 || !Number.isFinite(qty) || qty < 0 || !Number.isFinite(min) || min < 0 || !Number.isFinite(price) || price < 0)
+        return res.status(400).json({ message: "Enter an item name, unit, special ID under 40 characters, and valid non-negative quantity, par level, and unit value." });
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
-        const result = await client.query(`INSERT INTO inventory_items(team_id,item_name,description,category,unit,quantity,minimum_stock,shopify_variant_id,created_by)
-          VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9) RETURNING *`, [req.user.teamId, itemName.trim(), description.trim(), category.trim(), unit.trim(), qty, min, String(shopifyVariantId).trim(), req.user.sub]);
+        const resolvedSpecialId = String(specialId).trim() || `MS-${crypto.randomBytes(8).toString("hex").toUpperCase()}`;
+        const result = await client.query(`INSERT INTO inventory_items(team_id,special_id,item_name,description,category,storage_location,unit,quantity,minimum_stock,unit_value,shopify_variant_id,created_by)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''),$12) RETURNING *`, [req.user.teamId, resolvedSpecialId, itemName.trim(), description.trim(), category.trim(), storageLocation.trim(), unit.trim(), qty, min, price, String(shopifyVariantId).trim(), req.user.sub]);
         if (qty > 0) await client.query(`INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,balance_before,balance_after,notes)
           VALUES($1,$2,'stock_received',$3,0,$3,'Opening stock')`, [result.rows[0].id, req.user.sub, qty]);
         await client.query("COMMIT"); res.status(201).json({ item: result.rows[0] });
-    } catch (error) { await client.query("ROLLBACK"); if (error.code === "23505") return res.status(409).json({ message: "That Shopify variant is already linked." }); console.error(error); res.status(500).json({ message: "Could not add item." }); }
+    } catch (error) {
+        await client.query("ROLLBACK");
+        console.error("Could not add inventory item:", { code: error.code, constraint: error.constraint, message: error.message });
+        if (error.code === "23505" && error.constraint?.includes("special_id")) return res.status(409).json({ message: "That special ID is already in use in this team." });
+        if (error.code === "23505") return res.status(409).json({ message: "That Shopify variant is already linked to an item." });
+        if (error.code === "42703" || error.code === "42P01") return res.status(503).json({ message: "The database is missing the latest inventory migration. Apply migrations 003 and 004, then try again." });
+        if (error.code === "23502") return res.status(409).json({ message: "Your session or database setup is out of date. Sign out and sign in again after updating the database." });
+        res.status(500).json({ message: "Could not add item. Check the backend logs for the database error." });
+    }
     finally { client.release(); }
 });
 
@@ -172,6 +193,41 @@ app.post("/api/inventory/:id/withdraw", authenticate, allow("chef"), async (req,
         await client.query("COMMIT"); res.json({ quantity: after });
     } catch (error) { await client.query("ROLLBACK"); console.error(error); res.status(500).json({ message: "Could not record usage." }); }
     finally { client.release(); }
+});
+
+app.get("/api/restock", authenticate, allow("inventory_supervisor"), async (req, res) => {
+    const scheduledFor = String(req.query.date || "");
+    if (!isRestockDay(scheduledFor)) return res.status(400).json({ message: "Choose a scheduled Monday or Thursday." });
+    try {
+        const { rows } = await pool.query(`SELECT i.id,i.special_id,i.item_name,i.category,i.storage_location,i.unit,i.quantity,i.minimum_stock,i.unit_value,
+            ROUND(i.quantity*i.unit_value,2) AS total_value,
+            CASE WHEN i.quantity=0 THEN 'Out of Stock'
+                 WHEN i.minimum_stock>0 AND i.quantity/i.minimum_stock<0.5 THEN 'Low on Stock'
+                 ELSE 'In Stock' END AS stock_status,
+            r.status AS review_status,r.planned_quantity,r.notes,r.reviewed_at
+          FROM inventory_items i LEFT JOIN restock_schedule_entries r
+            ON r.item_id=i.id AND r.team_id=i.team_id AND r.scheduled_for=$2
+          WHERE i.team_id=$1 ORDER BY CASE WHEN i.quantity=0 THEN 0 WHEN i.minimum_stock>0 AND i.quantity/i.minimum_stock<0.5 THEN 1 ELSE 2 END, lower(i.item_name)`, [req.user.teamId, scheduledFor]);
+        res.json({ scheduledFor, items: rows });
+    } catch (error) { console.error("Could not load restock schedule:", error); res.status(500).json({ message: "Could not load the restock schedule." }); }
+});
+
+app.post("/api/restock/:itemId/review", authenticate, allow("inventory_supervisor"), async (req, res) => {
+    const { scheduledFor, status = "to_order", notes = "" } = req.body || {};
+    const plannedQuantity = Number(req.body?.plannedQuantity ?? 0);
+    if (!isRestockDay(scheduledFor)) return res.status(400).json({ message: "Choose a scheduled Monday or Thursday." });
+    if (!["to_order", "ordered", "not_needed"].includes(status) || !Number.isFinite(plannedQuantity) || plannedQuantity < 0)
+        return res.status(400).json({ message: "Enter a valid order status and non-negative amount." });
+    try {
+        const result = await pool.query(`INSERT INTO restock_schedule_entries(team_id,item_id,scheduled_for,planned_quantity,status,notes,reviewed_by)
+          SELECT $1,i.id,$3,$4,$5,NULLIF($6,''),$7 FROM inventory_items i WHERE i.id=$2 AND i.team_id=$1
+          ON CONFLICT(item_id,scheduled_for) DO UPDATE SET planned_quantity=EXCLUDED.planned_quantity,status=EXCLUDED.status,
+            notes=EXCLUDED.notes,reviewed_by=EXCLUDED.reviewed_by,reviewed_at=NOW()
+          WHERE restock_schedule_entries.team_id=EXCLUDED.team_id RETURNING id,scheduled_for,status,planned_quantity,notes,reviewed_at`,
+          [req.user.teamId, req.params.itemId, scheduledFor, plannedQuantity, status, String(notes).trim(), req.user.sub]);
+        if (!result.rows[0]) return res.status(404).json({ message: "Item not found in this restaurant team." });
+        res.json({ review: result.rows[0] });
+    } catch (error) { console.error("Could not save restock review:", error); res.status(500).json({ message: "Could not save the restock review." }); }
 });
 
 app.post("/api/staff", authenticate, allow("inventory_supervisor"), async (req, res) => {
