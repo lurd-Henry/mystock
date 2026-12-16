@@ -13,8 +13,6 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
-      - key: BOOTSTRAP_SECRET
-        sync: false
       - key: SHOPIFY_WEBHOOK_SECRET
         sync: false
       - key: CLIENT_URL
@@ -27,7 +25,7 @@ services:
     staticPublishPath: ./dist
     envVars:
       - key: VITE_API_URL
-        value: https://mystock-api-ybcr.onrender.com
+        value: https://mystock-api.onrender.com
     routes:
       - type: rewrite
         source: /*
