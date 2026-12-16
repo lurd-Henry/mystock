@@ -18,7 +18,7 @@ services:
       - key: SHOPIFY_WEBHOOK_SECRET
         sync: false
       - key: CLIENT_URL
-        value: https://mystock-web.onrender.com
+        value: https://mystock-gmpr.onrender.com
   - type: web
     name: mystock-web
     runtime: static
