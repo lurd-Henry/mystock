@@ -38,6 +38,8 @@ CREATE TABLE inventory_items (
 
     unit VARCHAR(30) NOT NULL,
 
+    shopify_variant_id VARCHAR(80) UNIQUE,
+
     quantity NUMERIC(12,3) NOT NULL DEFAULT 0
         CHECK (quantity >= 0),
 
@@ -50,6 +52,8 @@ CREATE TABLE inventory_items (
 
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS shopify_variant_id VARCHAR(80) UNIQUE;
 
 
 -- INVENTORY TRANSACTION HISTORY
@@ -104,3 +108,9 @@ ON inventory_transactions(performed_by);
 
 CREATE INDEX idx_transactions_date
 ON inventory_transactions(created_at DESC);
+
+-- Webhook idempotency for Shopify order deductions.
+CREATE TABLE IF NOT EXISTS shopify_processed_orders (
+    order_id VARCHAR(100) PRIMARY KEY,
+    processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
