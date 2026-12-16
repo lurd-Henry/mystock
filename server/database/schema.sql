@@ -51,18 +51,26 @@ CREATE TABLE inventory_items (
 
     storage_location VARCHAR(150),
 
-    unit VARCHAR(30) NOT NULL,
+    unit VARCHAR(30),
+
+    count_unit VARCHAR(30) NOT NULL DEFAULT 'pieces',
 
     shopify_variant_id VARCHAR(80) UNIQUE,
 
     quantity NUMERIC(12,3) NOT NULL DEFAULT 0
         CHECK (quantity >= 0),
 
+    count_quantity NUMERIC(12,3) NOT NULL DEFAULT 0
+        CHECK (count_quantity >= 0 AND count_quantity = TRUNC(count_quantity)),
+
     minimum_stock NUMERIC(12,3) DEFAULT 0
         CHECK (minimum_stock >= 0),
 
     unit_value NUMERIC(12,2) NOT NULL DEFAULT 0
         CHECK (unit_value >= 0),
+
+    count_unit_value NUMERIC(12,2) NOT NULL DEFAULT 0
+        CHECK (count_unit_value >= 0),
 
     created_by UUID REFERENCES users(id),
 
@@ -96,17 +104,27 @@ CREATE TABLE inventory_transactions (
         )),
 
     quantity NUMERIC(12,3) NOT NULL
-        CHECK (quantity > 0),
+        CHECK (quantity >= 0),
+
+    count_quantity NUMERIC(12,3) NOT NULL DEFAULT 0
+        CHECK (count_quantity >= 0 AND count_quantity = TRUNC(count_quantity)),
 
     balance_before NUMERIC(12,3) NOT NULL,
 
     balance_after NUMERIC(12,3) NOT NULL,
 
+    count_balance_before NUMERIC(12,3) NOT NULL DEFAULT 0,
+
+    count_balance_after NUMERIC(12,3) NOT NULL DEFAULT 0,
+
     notes TEXT,
 
     reference_id VARCHAR(150),
 
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+
+    CONSTRAINT inventory_transactions_movement_check
+        CHECK (quantity >= 0 AND count_quantity >= 0 AND (quantity > 0 OR count_quantity > 0))
 );
 
 
