@@ -16,7 +16,7 @@ const app = express();
 app.use(helmet());
 
 app.use(cors({
-    origin: process.env.CLIENT_URL || "https://mystock-gmpr.onrender.com",
+    origin: process.env.CLIENT_URL || "https://mystock-chi.vercel.app",
     credentials: true
 }));
 
