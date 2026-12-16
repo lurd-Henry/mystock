@@ -162,6 +162,49 @@ app.post("/api/staff", authenticate, allow("inventory_supervisor"), async (req, 
     } catch (error) { if (error.code === "23505") return res.status(409).json({ message: "That email is already registered." }); console.error(error); res.status(500).json({ message: "Could not create staff account." }); }
 });
 
+// Staff self-registration is invite-only. Raw invitation tokens are never stored in the database.
+app.post("/api/staff/invitations", authenticate, allow("inventory_supervisor"), async (req, res) => {
+    const role = req.body?.role;
+    if (!roles.includes(role)) return res.status(400).json({ message: "Choose a valid staff role." });
+    const token = crypto.randomBytes(32).toString("base64url");
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    try {
+        await pool.query("INSERT INTO staff_registration_invites(token_hash,role,created_by,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '7 days')", [tokenHash, role, req.user.sub]);
+        res.status(201).json({ token, role, expiresInDays: 7 });
+    } catch (error) { console.error(error); res.status(500).json({ message: "Could not create invitation." }); }
+});
+
+app.get("/api/staff/invitations/:token", loginLimiter, async (req, res) => {
+    const hash = crypto.createHash("sha256").update(req.params.token).digest("hex");
+    try {
+        const { rows } = await pool.query("SELECT role,expires_at FROM staff_registration_invites WHERE token_hash=$1 AND used_at IS NULL AND expires_at>NOW()", [hash]);
+        if (!rows[0]) return res.status(404).json({ message: "This invitation is invalid, expired, or already used." });
+        res.json({ role: rows[0].role, expiresAt: rows[0].expires_at });
+    } catch (error) { console.error(error); res.status(500).json({ message: "Could not check invitation." }); }
+});
+
+app.post("/api/auth/register-staff", loginLimiter, async (req, res) => {
+    const { token, fullName, email, password } = req.body || {};
+    if (!token || !fullName?.trim() || !email?.trim() || typeof password !== "string" || password.length < 10)
+        return res.status(400).json({ message: "Provide your invitation, name, email, and a password of at least 10 characters." });
+    const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        const invite = await client.query("SELECT id,role FROM staff_registration_invites WHERE token_hash=$1 AND used_at IS NULL AND expires_at>NOW() FOR UPDATE", [tokenHash]);
+        if (!invite.rows[0]) { await client.query("ROLLBACK"); return res.status(400).json({ message: "This invitation is invalid, expired, or already used." }); }
+        const hash = await bcrypt.hash(password, 12);
+        const { rows } = await client.query("INSERT INTO users(full_name,email,password_hash,role) VALUES($1,lower($2),$3,$4) RETURNING id,full_name,email,role", [fullName.trim(), email.trim(), hash, invite.rows[0].role]);
+        await client.query("UPDATE staff_registration_invites SET used_at=NOW() WHERE id=$1", [invite.rows[0].id]);
+        await client.query("COMMIT");
+        res.status(201).json({ token: issueToken(rows[0]), user: rows[0] });
+    } catch (error) {
+        await client.query("ROLLBACK");
+        if (error.code === "23505") return res.status(409).json({ message: "An account with that email already exists." });
+        console.error(error); res.status(500).json({ message: "Could not create your account." });
+    } finally { client.release(); }
+});
+
 // Shopify Admin webhook: orders/paid. Match line item variant_id to inventory_items.shopify_variant_id.
 app.post("/api/webhooks/shopify/orders-paid", async (req, res) => {
     const secret = process.env.SHOPIFY_WEBHOOK_SECRET;
