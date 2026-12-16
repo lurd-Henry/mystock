@@ -1,7 +1,9 @@
 import express from "express";
 import cors from "cors";
-import dotenv from "dotenv";
 import helmet from "helmet";
+import dotenv from "dotenv";
+
+import pool from "./config/db.js";
 
 dotenv.config();
 
@@ -16,25 +18,60 @@ app.use(cors({
 
 app.use(express.json());
 
+
 const PORT = process.env.PORT || 5000;
 
-// API Homepage
+
+// API HOMEPAGE
 app.get("/", (req, res) => {
     res.json({
         success: true,
-        message: "Welcome to MyStock API",
+        application: "MyStock",
         developer: "Henry",
-        status: "Running"
+        status: "API is running"
     });
 });
 
-// Health check
-app.get("/api/health", (req, res) => {
-    res.json({
-        success: true,
-        message: "MyStock server is healthy"
+
+// DATABASE CONNECTION TEST
+app.get("/api/health", async (req, res) => {
+
+    try {
+
+        const result = await pool.query(`
+            SELECT NOW() AS database_time
+        `);
+
+        res.json({
+            success: true,
+            application: "MyStock",
+            database: "Connected",
+            database_time: result.rows[0].database_time
+        });
+
+    } catch (error) {
+
+        console.error("Database connection failed:", error.message);
+
+        res.status(503).json({
+            success: false,
+            database: "Disconnected",
+            message: "Database connection failed"
+        });
+
+    }
+
+});
+
+
+// 404 HANDLER
+app.use((req, res) => {
+    res.status(404).json({
+        success: false,
+        message: "API endpoint not found"
     });
 });
+
 
 app.listen(PORT, () => {
     console.log(`MyStock API running on port ${PORT}`);
