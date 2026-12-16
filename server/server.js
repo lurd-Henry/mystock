@@ -42,6 +42,11 @@ function allow(...allowed) {
     return (req, res, next) => allowed.includes(req.user.role) ? next() : res.status(403).json({ message: "Your role does not allow this action." });
 }
 
+function isUsageTracked(item) {
+    const category = String(item.category || "").toLowerCase().replace(/[^a-z]/g, "");
+    return !["stationery", "stationary", "cutlery", "cutleries", "tissue", "tissues", "cleaningmaterial", "cleaningmaterials"].includes(category);
+}
+
 function isRestockDay(value) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ""))) return false;
     const date = new Date(`${value}T00:00:00Z`);
@@ -124,43 +129,49 @@ app.get("/api/auth/me", authenticate, async (req, res) => {
 app.get("/api/inventory", authenticate, async (req, res) => {
     try {
         const { rows } = await pool.query(`SELECT inventory_items.*,
-            ROUND(inventory_items.quantity * inventory_items.unit_value,2) AS total_value,
-            CASE WHEN inventory_items.quantity=0 THEN 'Out of Stock'
-                 WHEN inventory_items.minimum_stock>0 AND inventory_items.quantity/inventory_items.minimum_stock<0.5 THEN 'Low on Stock'
+            ROUND(inventory_items.quantity * inventory_items.unit_value + inventory_items.count_quantity * inventory_items.count_unit_value,2) AS total_value,
+            CASE WHEN inventory_items.quantity=0 AND inventory_items.count_quantity=0 THEN 'Out of Stock'
+                 WHEN inventory_items.quantity>0 AND inventory_items.minimum_stock>0 AND inventory_items.quantity/inventory_items.minimum_stock<0.5 THEN 'Low on Stock'
                  ELSE 'In Stock' END AS stock_status,
             CASE WHEN inventory_items.minimum_stock>0 THEN ROUND(inventory_items.quantity/inventory_items.minimum_stock*100,1) ELSE NULL END AS stock_percentage
+            ,COALESCE((SELECT SUM(t.quantity) FROM inventory_transactions t
+              WHERE t.item_id=inventory_items.id AND t.transaction_type='stock_withdrawn'
+                AND (t.created_at AT TIME ZONE 'Africa/Lagos')::date=(NOW() AT TIME ZONE 'Africa/Lagos')::date),0) AS used_today,
+            COALESCE((SELECT SUM(t.count_quantity) FROM inventory_transactions t
+              WHERE t.item_id=inventory_items.id AND t.transaction_type='stock_withdrawn'
+                AND (t.created_at AT TIME ZONE 'Africa/Lagos')::date=(NOW() AT TIME ZONE 'Africa/Lagos')::date),0) AS used_count_today
           FROM inventory_items
           WHERE inventory_items.team_id=$1
           ORDER BY lower(COALESCE(inventory_items.category,'Uncategorized')), lower(inventory_items.item_name)`, [req.user.teamId]);
         res.json({ items: rows });
     } catch (error) {
         console.error("Could not load inventory:", { code: error.code, message: error.message });
-        if (error.code === "42703" || error.code === "42P01") return res.status(503).json({ message: "The inventory database is missing columns or tables required by this app. Apply pending migrations 001–004 in order in Neon, then reload." });
+        if (error.code === "42703" || error.code === "42P01") return res.status(503).json({ message: "The inventory database is missing columns or tables required by this app. Apply pending migrations 001-005 in order in Neon, then reload." });
         if (error.code === "28P01" || error.code === "3D000" || error.code === "ECONNREFUSED" || error.code === "ETIMEDOUT") return res.status(503).json({ message: "The API cannot connect to Neon. Check DATABASE_URL in the Render API service environment." });
         res.status(500).json({ message: "Could not load inventory. Check the backend logs for the database error." });
     }
 });
 
 app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (req, res) => {
-    const { specialId = "", itemName, description = "", category = "", storageLocation = "", unit, quantity, minimumStock = 0, unitValue = 0, shopifyVariantId = "" } = req.body || {};
-    const qty = Number(quantity), min = Number(minimumStock), price = Number(unitValue);
-    if (!itemName?.trim() || !unit?.trim() || String(specialId).trim().length > 40 || !Number.isFinite(qty) || qty < 0 || !Number.isFinite(min) || min < 0 || !Number.isFinite(price) || price < 0)
-        return res.status(400).json({ message: "Enter an item name, unit, special ID under 40 characters, and valid non-negative quantity, par level, and unit value." });
+    const { specialId = "", itemName, description = "", category = "", storageLocation = "", unit = "", countUnit = "pieces", quantity = 0, countQuantity = 0, minimumStock = 0, unitValue = 0, countUnitValue = 0, shopifyVariantId = "" } = req.body || {};
+    const qty = Number(quantity || 0), countQty = Number(countQuantity || 0), min = Number(minimumStock), price = Number(unitValue), countPrice = Number(countUnitValue);
+    if (!itemName?.trim() || String(specialId).trim().length > 40 || !Number.isFinite(qty) || qty < 0 || !Number.isFinite(countQty) || !Number.isInteger(countQty) || countQty < 0 || (qty === 0 && countQty === 0) || (qty > 0 && !unit?.trim()) || (countQty > 0 && !countUnit?.trim()) || !Number.isFinite(min) || min < 0 || !Number.isFinite(price) || price < 0 || !Number.isFinite(countPrice) || countPrice < 0)
+        return res.status(400).json({ message: "Enter a name and at least one valid stock amount. Add a unit for each amount you enter." });
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
         const resolvedSpecialId = String(specialId).trim() || `MS-${crypto.randomBytes(8).toString("hex").toUpperCase()}`;
-        const result = await client.query(`INSERT INTO inventory_items(team_id,special_id,item_name,description,category,storage_location,unit,quantity,minimum_stock,unit_value,shopify_variant_id,created_by)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''),$12) RETURNING *`, [req.user.teamId, resolvedSpecialId, itemName.trim(), description.trim(), category.trim(), storageLocation.trim(), unit.trim(), qty, min, price, String(shopifyVariantId).trim(), req.user.sub]);
-        if (qty > 0) await client.query(`INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,balance_before,balance_after,notes)
-          VALUES($1,$2,'stock_received',$3,0,$3,'Opening stock')`, [result.rows[0].id, req.user.sub, qty]);
+        const result = await client.query(`INSERT INTO inventory_items(team_id,special_id,item_name,description,category,storage_location,unit,count_unit,quantity,count_quantity,minimum_stock,unit_value,count_unit_value,shopify_variant_id,created_by)
+          VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,$10,$11,$12,$13,NULLIF($14,''),$15) RETURNING *`, [req.user.teamId, resolvedSpecialId, itemName.trim(), description.trim(), category.trim(), storageLocation.trim(), String(unit).trim(), String(countUnit).trim() || "pieces", qty, countQty, min, price, countPrice, String(shopifyVariantId).trim(), req.user.sub]);
+        if (qty > 0 || countQty > 0) await client.query(`INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,count_quantity,balance_before,balance_after,count_balance_before,count_balance_after,notes)
+          VALUES($1,$2,'stock_received',$3,$4,0,$3,0,$4,'Opening stock')`, [result.rows[0].id, req.user.sub, qty, countQty]);
         await client.query("COMMIT"); res.status(201).json({ item: result.rows[0] });
     } catch (error) {
         await client.query("ROLLBACK");
         console.error("Could not add inventory item:", { code: error.code, constraint: error.constraint, message: error.message });
         if (error.code === "23505" && error.constraint?.includes("special_id")) return res.status(409).json({ message: "That special ID is already in use in this team." });
         if (error.code === "23505") return res.status(409).json({ message: "That Shopify variant is already linked to an item." });
-        if (error.code === "42703" || error.code === "42P01") return res.status(503).json({ message: "The database is missing columns or tables required by this app. Apply any pending migrations 001–004 in order in Neon, then try again." });
+        if (error.code === "42703" || error.code === "42P01") return res.status(503).json({ message: "The database is missing columns or tables required by this app. Apply any pending migrations 001-005 in order in Neon, then try again." });
         if (error.code === "23502") return res.status(409).json({ message: "Your session or database setup is out of date. Sign out and sign in again after updating the database." });
         res.status(500).json({ message: "Could not add item. Check the backend logs for the database error." });
     }
@@ -168,35 +179,36 @@ app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (r
 });
 
 app.post("/api/inventory/:id/receive", authenticate, allow("inventory_supervisor"), async (req, res) => {
-    const amount = Number(req.body?.amount);
-    if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ message: "Amount received must be greater than zero." });
+    const amount = Number(req.body?.amount || 0), countAmount = Number(req.body?.countAmount || 0);
+    if (!Number.isFinite(amount) || amount < 0 || !Number.isFinite(countAmount) || !Number.isInteger(countAmount) || countAmount < 0 || (amount === 0 && countAmount === 0)) return res.status(400).json({ message: "Enter a positive amount by weight or a whole count amount, or both." });
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
         const { rows } = await client.query("SELECT * FROM inventory_items WHERE id=$1 AND team_id=$2 FOR UPDATE", [req.params.id, req.user.teamId]);
         if (!rows[0]) { await client.query("ROLLBACK"); return res.status(404).json({ message: "Item not found." }); }
-        const before = Number(rows[0].quantity), after = before + amount;
-        await client.query("UPDATE inventory_items SET quantity=$2,updated_at=NOW() WHERE id=$1", [req.params.id, after]);
-        await client.query("INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,balance_before,balance_after) VALUES($1,$2,'stock_received',$3,$4,$5)", [req.params.id, req.user.sub, amount, before, after]);
-        await client.query("COMMIT"); res.json({ quantity: after });
+        const before = Number(rows[0].quantity), after = before + amount, countBefore = Number(rows[0].count_quantity), countAfter = countBefore + countAmount;
+        await client.query("UPDATE inventory_items SET quantity=$2,count_quantity=$3,updated_at=NOW() WHERE id=$1", [req.params.id, after, countAfter]);
+        await client.query("INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,count_quantity,balance_before,balance_after,count_balance_before,count_balance_after) VALUES($1,$2,'stock_received',$3,$4,$5,$6,$7,$8)", [req.params.id, req.user.sub, amount, countAmount, before, after, countBefore, countAfter]);
+        await client.query("COMMIT"); res.json({ quantity: after, countQuantity: countAfter });
     } catch (error) { await client.query("ROLLBACK"); console.error(error); res.status(500).json({ message: "Could not receive stock." }); }
     finally { client.release(); }
 });
 
 app.post("/api/inventory/:id/withdraw", authenticate, allow("chef"), async (req, res) => {
-    const amount = Number(req.body?.amount);
-    if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ message: "Amount taken must be greater than zero." });
+    const amount = Number(req.body?.amount || 0), countAmount = Number(req.body?.countAmount || 0);
+    if (!Number.isFinite(amount) || amount < 0 || !Number.isFinite(countAmount) || !Number.isInteger(countAmount) || countAmount < 0 || (amount === 0 && countAmount === 0)) return res.status(400).json({ message: "Enter a positive amount by weight or a whole count amount, or both." });
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
         const { rows } = await client.query("SELECT * FROM inventory_items WHERE id=$1 AND team_id=$2 FOR UPDATE", [req.params.id, req.user.teamId]);
         if (!rows[0]) { await client.query("ROLLBACK"); return res.status(404).json({ message: "Item not found." }); }
-        const before = Number(rows[0].quantity);
-        if (amount > before) { await client.query("ROLLBACK"); return res.status(409).json({ message: "Amount taken cannot exceed available stock." }); }
-        const after = before - amount;
-        await client.query("UPDATE inventory_items SET quantity=$2,updated_at=NOW() WHERE id=$1", [req.params.id, after]);
-        await client.query("INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,balance_before,balance_after) VALUES($1,$2,'stock_withdrawn',$3,$4,$5)", [req.params.id, req.user.sub, amount, before, after]);
-        await client.query("COMMIT"); res.json({ quantity: after });
+        if (!isUsageTracked(rows[0])) { await client.query("ROLLBACK"); return res.status(403).json({ message: "Usage tracking is turned off for stationery, cutlery, tissues, and cleaning materials." }); }
+        const before = Number(rows[0].quantity), countBefore = Number(rows[0].count_quantity);
+        if (amount > before || countAmount > countBefore) { await client.query("ROLLBACK"); return res.status(409).json({ message: "The amount used cannot exceed available weight or count." }); }
+        const after = before - amount, countAfter = countBefore - countAmount;
+        await client.query("UPDATE inventory_items SET quantity=$2,count_quantity=$3,updated_at=NOW() WHERE id=$1", [req.params.id, after, countAfter]);
+        await client.query("INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,count_quantity,balance_before,balance_after,count_balance_before,count_balance_after,notes) VALUES($1,$2,'stock_withdrawn',$3,$4,$5,$6,$7,$8,'Kitchen use')", [req.params.id, req.user.sub, amount, countAmount, before, after, countBefore, countAfter]);
+        await client.query("COMMIT"); res.json({ quantity: after, countQuantity: countAfter });
     } catch (error) { await client.query("ROLLBACK"); console.error(error); res.status(500).json({ message: "Could not record usage." }); }
     finally { client.release(); }
 });
@@ -205,15 +217,15 @@ app.get("/api/restock", authenticate, allow("inventory_supervisor"), async (req,
     const scheduledFor = String(req.query.date || "");
     if (!isRestockDay(scheduledFor)) return res.status(400).json({ message: "Choose a scheduled Monday or Thursday." });
     try {
-        const { rows } = await pool.query(`SELECT i.id,i.special_id,i.item_name,i.category,i.storage_location,i.unit,i.quantity,i.minimum_stock,i.unit_value,
-            ROUND(i.quantity*i.unit_value,2) AS total_value,
-            CASE WHEN i.quantity=0 THEN 'Out of Stock'
-                 WHEN i.minimum_stock>0 AND i.quantity/i.minimum_stock<0.5 THEN 'Low on Stock'
+        const { rows } = await pool.query(`SELECT i.id,i.special_id,i.item_name,i.category,i.storage_location,i.unit,i.quantity,i.count_unit,i.count_quantity,i.minimum_stock,i.unit_value,i.count_unit_value,
+            ROUND(i.quantity*i.unit_value+i.count_quantity*i.count_unit_value,2) AS total_value,
+            CASE WHEN i.quantity=0 AND i.count_quantity=0 THEN 'Out of Stock'
+                 WHEN i.quantity>0 AND i.minimum_stock>0 AND i.quantity/i.minimum_stock<0.5 THEN 'Low on Stock'
                  ELSE 'In Stock' END AS stock_status,
             r.status AS review_status,r.planned_quantity,r.notes,r.reviewed_at
           FROM inventory_items i LEFT JOIN restock_schedule_entries r
             ON r.item_id=i.id AND r.team_id=i.team_id AND r.scheduled_for=$2
-          WHERE i.team_id=$1 ORDER BY CASE WHEN i.quantity=0 THEN 0 WHEN i.minimum_stock>0 AND i.quantity/i.minimum_stock<0.5 THEN 1 ELSE 2 END, lower(i.item_name)`, [req.user.teamId, scheduledFor]);
+          WHERE i.team_id=$1 ORDER BY CASE WHEN i.quantity=0 AND i.count_quantity=0 THEN 0 WHEN i.quantity>0 AND i.minimum_stock>0 AND i.quantity/i.minimum_stock<0.5 THEN 1 ELSE 2 END, lower(i.item_name)`, [req.user.teamId, scheduledFor]);
         res.json({ scheduledFor, items: rows });
     } catch (error) { console.error("Could not load restock schedule:", error); res.status(500).json({ message: "Could not load the restock schedule." }); }
 });
