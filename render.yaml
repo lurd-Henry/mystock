@@ -27,7 +27,7 @@ services:
     staticPublishPath: ./dist
     envVars:
       - key: VITE_API_URL
-        value: https://mystock-api.onrender.com
+        value: https://mystock-api-ybcr.onrender.com
     routes:
       - type: rewrite
         source: /*
