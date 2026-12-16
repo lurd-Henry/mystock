@@ -13,7 +13,7 @@ async function api(path, options = {}) {
 }
 
 export default function App() {
-  const [auth, setAuth] = useState(() => { try { return JSON.parse(localStorage.getItem('mystock-auth')); } catch { return null; } });
+  const [auth, setAuth] = useState(() => { try { const saved=JSON.parse(localStorage.getItem('mystock-auth')); return saved?.token&&saved?.user?.role?saved:null; } catch { localStorage.removeItem('mystock-auth'); return null; } });
   const nav = useNavigate();
   const login = data => { setAuth(data); localStorage.setItem('mystock-auth', JSON.stringify(data)); nav('/inventory'); };
   const logout = () => { localStorage.removeItem('mystock-auth'); setAuth(null); nav('/login'); };
