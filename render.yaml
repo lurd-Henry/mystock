@@ -16,7 +16,7 @@ services:
       - key: SHOPIFY_WEBHOOK_SECRET
         sync: false
       - key: CLIENT_URL
-        value: https://mystock-gmpr.onrender.com
+        value: https://mystock-chi.vercel.app
       - key: S3_BUCKET
         sync: false
       - key: S3_REGION
@@ -39,7 +39,7 @@ services:
     staticPublishPath: ./dist
     envVars:
       - key: VITE_API_URL
-        value: https://mystock-api.onrender.com
+        value: https://mystock-production-6bc07a02.up.railway.app/
     routes:
       - type: rewrite
         source: /*
