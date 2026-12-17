@@ -17,6 +17,20 @@ services:
         sync: false
       - key: CLIENT_URL
         value: https://mystock-gmpr.onrender.com
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        value: auto
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_FORCE_PATH_STYLE
+        value: "true"
+      - key: S3_SERVER_SIDE_ENCRYPTION
+        value: AES256
   - type: web
     name: mystock-web
     runtime: static
