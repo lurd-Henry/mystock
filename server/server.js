@@ -6,6 +6,8 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import rateLimit from "express-rate-limit";
 import crypto from "node:crypto";
+import { createOperationsRouter } from "./operations.js";
+import { createStaffPermissionsRouter } from "./staff-permissions.js";
 
 import pool from "./config/db.js";
 
@@ -25,7 +27,7 @@ app.use(express.json({ verify: (req, res, buffer) => { req.rawBody = Buffer.from
 
 
 const PORT = process.env.PORT || 5000;
-const roles = ["inventory_supervisor", "chef", "hostess"];
+const roles = ["admin", "inventory_supervisor", "chef", "hostess"];
 
 function issueToken(user) {
     return jwt.sign({ sub: user.id, role: user.role, name: user.full_name, teamId: user.team_id }, process.env.JWT_SECRET, { expiresIn: "12h" });
@@ -41,6 +43,9 @@ function authenticate(req, res, next) {
 function allow(...allowed) {
     return (req, res, next) => allowed.includes(req.user.role) ? next() : res.status(403).json({ message: "Your role does not allow this action." });
 }
+
+app.use("/api/operations", createOperationsRouter({ pool, authenticate, allow }));
+app.use("/api/staff", createStaffPermissionsRouter({ pool, authenticate, allow }));
 
 function isUsageTracked(item) {
     const category = String(item.category || "").toLowerCase().replace(/[^a-z]/g, "");
@@ -274,9 +279,9 @@ app.post("/api/restock/:itemId/review", authenticate, allow("inventory_superviso
     } catch (error) { console.error("Could not save restock review:", error); res.status(500).json({ message: "Could not save the restock review." }); }
 });
 
-app.post("/api/staff", authenticate, allow("inventory_supervisor"), async (req, res) => {
+app.post("/api/staff", authenticate, allow("admin", "inventory_supervisor"), async (req, res) => {
     const { fullName, email, password, role } = req.body || {};
-    if (!fullName?.trim() || !email?.trim() || typeof password !== "string" || password.length < 10 || !roles.includes(role))
+    if (!fullName?.trim() || !email?.trim() || typeof password !== "string" || password.length < 10 || !roles.includes(role) || (role === "admin" && req.user.role !== "admin"))
         return res.status(400).json({ message: "Provide a name, email, password (10+ characters), and valid staff role." });
     try {
         const hash = await bcrypt.hash(password, 12);
@@ -286,9 +291,10 @@ app.post("/api/staff", authenticate, allow("inventory_supervisor"), async (req, 
 });
 
 // Staff self-registration is invite-only. Raw invitation tokens are never stored in the database.
-app.post("/api/staff/invitations", authenticate, allow("inventory_supervisor"), async (req, res) => {
+app.post("/api/staff/invitations", authenticate, allow("admin", "inventory_supervisor"), async (req, res) => {
     const role = req.body?.role;
     if (!roles.includes(role)) return res.status(400).json({ message: "Choose a valid staff role." });
+    if (role === "admin" && req.user.role !== "admin") return res.status(403).json({ message: "Only an administrator can invite another administrator." });
     const token = crypto.randomBytes(32).toString("base64url");
     const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
     try {
