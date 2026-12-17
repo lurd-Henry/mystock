@@ -63,6 +63,9 @@ CREATE TABLE inventory_items (
     count_quantity NUMERIC(12,3) NOT NULL DEFAULT 0
         CHECK (count_quantity >= 0 AND count_quantity = TRUNC(count_quantity)),
 
+    minimum_count_quantity NUMERIC(12,3) NOT NULL DEFAULT 0
+        CHECK (minimum_count_quantity >= 0),
+
     minimum_stock NUMERIC(12,3) DEFAULT 0
         CHECK (minimum_stock >= 0),
 
