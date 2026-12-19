@@ -55,9 +55,12 @@ export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd
   const nav = [
     ['overview', 'Overview', LayoutGrid], ['inventory', 'All inventory', Package],
     ...(supervisor ? [['restock', 'Purchase schedule', ShoppingBag]] : []),
+    ...(supervisor ? [['deduct','Deduct stock',ArrowDownLeft]] : []),
+    ...(['inventory_supervisor','admin','chef'].includes(auth.user.role) ? [['activity','Daily Activity Log',ClipboardList]] : []),
+    ...(['inventory_supervisor','admin'].includes(auth.user.role) ? [['alerts','Stock alerts',Bell]] : []),
     ['operations', 'Operations & IT', Wrench]
   ];
-  const titles = { overview:'Overview', inventory:'All inventory', restock:'Purchase schedule', operations:'Operations & IT' };
+  const titles = { overview:'Overview', inventory:'All inventory', restock:'Purchase schedule', operations:'Operations & IT',deduct:'Deduct stock',activity:'Daily Activity Log',alerts:'Stock alerts' };
   return <div className="shell workspace-shell">
     <aside className="sidebar workspace-sidebar"><Link to="/" className="brand-link"><Brand/></Link>
       <div className="workspace workspace-select"><span className="workspace-icon"><HomeIcon size={17}/></span><span><b>{auth.user.team_name || 'Restaurant'}</b><small>Restaurant workspace</small></span><ChevronDown size={15}/></div>
@@ -72,7 +75,7 @@ export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd
       <div className="breadcrumbs"><span>Workspace</span><i>/</i><b>{titles[page]}</b></div>
       <div className="top-right"><div className="global-search"><Search size={16}/><input ref={searchRef} aria-label="Search inventory" placeholder="Search inventory..." value={search} onChange={e => {setSearch(e.target.value); if(page !== 'inventory') go('inventory');}}/><kbd>⌘ K</kbd></div>
         <div className="alert-wrap"><button className="top-control" title="Stock alerts" onClick={() => setAlerts(!alerts)}><Bell size={17}/>{low.length > 0 && <i/>}</button>
-          {alerts && <div className="alert-popover"><b>Stock alerts</b><p>{low.length ? low.length + ' items need attention.' : 'No low stock alerts.'}</p><button onClick={() => go('overview')}>View overview <ArrowRight size={14}/></button></div>}</div>
+          {alerts && <div className="alert-popover"><b>Stock alerts</b><p>{low.length ? low.length + ' items need attention.' : 'No low stock alerts.'}</p><button onClick={() => go(['inventory_supervisor','admin'].includes(auth.user.role)?'alerts':'overview')}>View alerts <ArrowRight size={14}/></button></div>}</div>
         <span className="date-control"><CalendarDays size={16}/>{new Date().toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})}</span>
       </div>
     </header>{children}</main>

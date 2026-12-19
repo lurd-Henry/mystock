@@ -6,6 +6,7 @@ import Operations from './Operations.jsx';
 import { InventoryView, StockDialog, EditStockDetails } from './StockInventory.jsx';
 import { Brand, Overview, Workspace } from './WorkspaceUI.jsx';
 import Home from './PublicHome.jsx';
+import { SmartAdd, SupervisorDeduction, DailyActivity, StockManagement, StockAlerts } from './InventoryWorkflows.jsx';
 
 const roleNames = { admin: 'Administrator', inventory_supervisor: 'Supervisor', chef: 'Chef', hostess: 'Hostess' };
 const isUsageTracked = item => !['stationery','stationary','cutlery','cutleries','tissue','tissues','cleaningmaterial','cleaningmaterials'].includes(String(item.category||'').toLowerCase().replace(/[^a-z]/g,''));
@@ -49,9 +50,12 @@ function Dashboard({auth,onLogout}){
   async function submit(path,body){try{await api(path,{token:auth.token,method:path.endsWith('/location')||path.endsWith('/details')?'PATCH':'POST',body:JSON.stringify(body)})}catch(err){if(err.code==='DUPLICATE_DEDUCTION'){setDialog(null);setToast(err.message);setTimeout(()=>setToast(''),5000);return}throw err}setDialog(null);await load();setToast('Inventory updated');setTimeout(()=>setToast(''),3000)}
   return <><Workspace auth={auth} items={items} page={page} setPage={setPage} onLogout={onLogout} onInvite={()=>setDialog({type:'invite'})} search={search} setSearch={setSearch}>
     {page==='overview'?<Overview auth={auth} items={items} loading={loading} onAdd={()=>setDialog({type:'add'})} onInventory={()=>setPage('inventory')}/>:
-     page==='inventory'?<InventoryView auth={auth} items={items} loading={loading} search={search} setSearch={setSearch} onEdit={item=>setDialog({type:'edit',item})} onAdd={()=>setDialog({type:'add'})} onReceive={item=>setDialog({type:'receive',item})} onWithdraw={item=>setDialog({type:'withdraw',item})}/>:
+     page==='inventory'?<InventoryView auth={auth} items={items} loading={loading} search={search} setSearch={setSearch} onEdit={item=>setDialog({type:'edit',item})} onManage={(item,mode)=>setDialog({type:'manage',item,mode})} onAdd={()=>setDialog({type:'add'})} onReceive={item=>setDialog({type:'receive',item})} onWithdraw={item=>setDialog({type:'withdraw',item})}/>:
+     page==='deduct'?<SupervisorDeduction token={auth.token} onDone={async()=>{await load();setPage('activity');}}/>:
+     page==='activity'?<DailyActivity token={auth.token} role={auth.user.role} items={items} onChanged={load}/>:
+     page==='alerts'?<StockAlerts token={auth.token} onManage={supervisor?(item,refresh)=>setDialog({type:'manage',item,refresh}):null}/>:
      page==='operations'?<Operations auth={auth}/>:<RestockSchedule auth={auth}/>}
-  </Workspace>{error&&<div className="toast error-toast">{error}<button onClick={()=>setError('')}><X size={15}/></button></div>}{toast&&<div className="toast">{toast}<button onClick={()=>setToast('')}><X size={15}/></button></div>}{dialog&&<InventoryDialog data={dialog} onClose={()=>setDialog(null)} onSubmit={submit} token={auth.token} allowAdminRole={admin}/>}</>;
+  </Workspace>{error&&<div className="toast error-toast">{error}<button onClick={()=>setError('')}><X size={15}/></button></div>}{toast&&<div className="toast">{toast}<button onClick={()=>setToast('')}><X size={15}/></button></div>}{dialog&&<InventoryDialog data={dialog} onClose={()=>{setDialog(null);load();}} onSubmit={submit} token={auth.token} onChanged={async()=>{await load();dialog.refresh?.();}} allowAdminRole={admin}/>}</>;
 }
 
 function StockBadge({status}){const type=status==='Out of Stock'?'out':status==='Low on Stock'?'low':'ok';return <span className={`status ${type}`}><i/>{status}</span>}
@@ -74,6 +78,8 @@ function RestockRow({item,onSave}){
 }
 
 function InventoryDialog(props){
+  if (props.data.type === 'add') return <SmartAdd {...props}/>;
+  if (props.data.type === 'manage') return <StockManagement {...props} item={props.data.item} initialMode={props.data.mode}/>;
   if (props.data.type === 'edit') return <EditStockDetails {...props}/>;
   if (['add','receive','withdraw'].includes(props.data.type)) return <StockDialog {...props}/>;
   return <LegacyInventoryDialogCurrent {...props}/>;

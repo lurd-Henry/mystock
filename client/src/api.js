@@ -15,6 +15,7 @@ export default async function api(path, options = {}) {
   if (!res.ok) {
     const error = Error(data.message || 'Something went wrong.');
     error.code = data.code;
+    error.item = data.item;
     throw error;
   }
   return data;

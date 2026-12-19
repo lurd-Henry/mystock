@@ -7,7 +7,7 @@ const number = value => Number(value || 0).toLocaleString('en-NG', { maximumFrac
 const naira = value => '₦' + Number(value).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const quarterWeight = value => Number(value) > 0 ? Math.max(0.001, Math.round(Number(value) * 250) / 1000) : 0;
 
-export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdraw, onEdit, search, setSearch }) {
+export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdraw, onEdit, onManage, search, setSearch }) {
   const [category, setCategory] = useState('');
   const panel = useRef(null);
   const [fullscreen, setFullscreen] = useState(false);
@@ -40,8 +40,8 @@ export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdr
           <td>{number(x.quantity)} {x.unit || 'kg'}</td><td>{number(x.count_quantity)} {x.count_unit || 'pieces'}</td>
           <td>{Number(x.unit_value) > 0 && <div>{naira(x.unit_value)} / {x.unit || 'kg'}</div>}{Number(x.count_unit_value) > 0 && <div>{naira(x.count_unit_value)} / {x.count_unit || 'pieces'}</div>}{!Number(x.unit_value) && !Number(x.count_unit_value) && '—'}</td>
           <td>{number(x.minimum_count_quantity)} {x.count_unit || 'pieces'}</td><td>{number(x.minimum_stock)} {x.unit || 'kg'}</td>
-          <td><span className={'status ' + (x.stock_status === 'Out of Stock' ? 'out' : x.stock_status === 'Low on Stock' ? 'low' : 'ok')}><i/>{x.stock_status}</span></td>
-          <td><div className="row-actions">{supervisor && <><button onClick={() => onReceive(x)}><ArrowDownLeft size={14}/> Receive</button><button onClick={() => onEdit(x)}>Edit details</button></>}{chef && !['stationery','stationary','cutlery','cutleries','tissue','tissues','cleaningmaterial','cleaningmaterials'].includes(String(x.category || '').toLowerCase().replace(/[^a-z]/g,'')) && <button onClick={() => onWithdraw(x)}><ArrowUpRight size={14}/> Record use</button>}</div></td>
+          <td><span className={'status ' + (x.stock_status === 'Out of Stock' ? 'out' : x.stock_status === 'Low on Stock' ? 'low' : 'ok')}><i/>{x.alert_level==='Critical'?'Critical':x.stock_status}</span>{x.physically_unavailable&&<small className="minimum">Physical discrepancy</small>}</td>
+          <td><div className="row-actions">{supervisor && <><button onClick={() => onReceive(x)}><ArrowDownLeft size={14}/> Receive</button><button onClick={() => onEdit(x)}>Edit details</button><button onClick={()=>onManage(x)}>Stock settings</button><button onClick={()=>onManage(x,'mark')}>Mark unavailable</button></>}{chef && !['stationery','stationary','cutlery','cutleries','tissue','tissues','cleaningmaterial','cleaningmaterials'].includes(String(x.category || '').toLowerCase().replace(/[^a-z]/g,'')) && <button onClick={() => onWithdraw(x)}><ArrowUpRight size={14}/> Record use</button>}</div></td>
         </tr>)}</tbody></table></div>
       <div className="table-foot">Showing {filtered.length} of {items.length} items</div>
     </section>
@@ -98,15 +98,20 @@ export function EditStockDetails({ data, onClose, onSubmit }) {
   const [category, setCategory] = useState(item.category || '');
   const [basis, setBasis] = useState(Number(item.count_unit_value) && !Number(item.unit_value) ? 'count' : 'weight');
   const [price, setPrice] = useState(Number(item.unit_value) || Number(item.count_unit_value) ? String(Number(item.unit_value) || Number(item.count_unit_value)) : '');
+  const [unit,setUnit]=useState(item.unit||''),[countUnit,setCountUnit]=useState(item.count_unit||'pieces');
+  const [weightFactor,setWeightFactor]=useState(''),[countFactor,setCountFactor]=useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   function changeBasis(value) {
     setBasis(value);
-    setPrice(String(Number(value === 'weight' ? item.unit_value : item.count_unit_value) || ''));
+    const original=Number(value === 'weight' ? item.unit_value : item.count_unit_value);
+    const factor=Number(value==='weight'?weightFactor:countFactor)||1;
+    setPrice(String(original ? Math.round(original/factor*100)/100 : ''));
   }
   async function submit(e) {
     e.preventDefault(); setBusy(true); setError('');
-    try { await onSubmit('/api/inventory/' + item.id + '/details', { itemName: name, category, price, priceBasis: basis }); }
+    try { await onSubmit('/api/inventory/' + item.id + '/details', { itemName: name, category, price, priceBasis: basis,
+      ...(unit!==(item.unit||'')?{unit,weightFactor}:{}),...(countUnit!==(item.count_unit||'pieces')?{countUnit,countFactor}:{}) }); }
     catch (err) { setError(err.message); } finally { setBusy(false); }
   }
   return <div className="scrim" onMouseDown={e => e.target === e.currentTarget && onClose()}><section className="dialog">
@@ -114,6 +119,10 @@ export function EditStockDetails({ data, onClose, onSubmit }) {
     <h2>Edit item details</h2><form className="stack dialog-form" onSubmit={submit}>
       <label>Item name<input required maxLength={150} value={name} onChange={e => setName(e.target.value)}/></label>
       <label>Category<input required maxLength={100} value={category} onChange={e => setCategory(e.target.value)}/></label>
+      <label>Weight unit<input maxLength={30} value={unit} onChange={e=>setUnit(e.target.value)}/></label>
+      {unit!==(item.unit||'')&&<label>New weight units per old unit<input required type="number" min="0.000001" step="any" value={weightFactor} onChange={e=>{setWeightFactor(e.target.value);if(basis==='weight'&&Number(e.target.value)>0)setPrice(String(Math.round(Number(item.unit_value||0)/Number(e.target.value)*100)/100));}}/><small>Balances and thresholds will be converted.</small></label>}
+      <label>Count unit<input maxLength={30} value={countUnit} onChange={e=>setCountUnit(e.target.value)}/></label>
+      {countUnit!==(item.count_unit||'pieces')&&<label>New count units per old unit<input required type="number" min="0.000001" step="any" value={countFactor} onChange={e=>{setCountFactor(e.target.value);if(basis==='count'&&Number(e.target.value)>0)setPrice(String(Math.round(Number(item.count_unit_value||0)/Number(e.target.value)*100)/100));}}/></label>}
       <label>Price per<select value={basis} onChange={e => changeBasis(e.target.value)}><option value="weight">{item.unit || 'kg'}</option><option value="count">{item.count_unit || 'pieces'}</option></select></label>
       <label>Price in naira <small>Optional</small><input type="number" min="0" step="0.01" value={price} onChange={e => setPrice(e.target.value)}/></label>
       {error && <div className="error">{error}</div>}
