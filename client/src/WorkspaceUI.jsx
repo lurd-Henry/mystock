@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowDownLeft, ArrowRight, BarChart3, Bell, Boxes, CalendarDays, Check, ChevronDown, ClipboardList, Home as HomeIcon, LayoutGrid, LogOut, Package, Plus, Search, ShoppingBag, TriangleAlert, Users, Wallet, Wrench, X } from 'lucide-react';
+import { ArrowDownLeft, ArrowRight, BarChart3, Bell, Boxes, CalendarDays, Check, ChevronDown, ClipboardList, Home as HomeIcon, LayoutGrid, LogOut, Menu, Package, Plus, Search, ShoppingBag, TriangleAlert, Users, Wallet, Wrench, X } from 'lucide-react';
 
 export function Brand() {
   return <div className="brand"><span className="brand-icon"><Package size={21}/></span><span>MyStock</span></div>;
@@ -39,7 +39,33 @@ export function StockIllustration({className=''}) {
 export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd, children, search, setSearch}) {
   const supervisor = auth.user.role === 'inventory_supervisor';
   const [alerts, setAlerts] = useState(false);
+  const [sidebarOpen,setSidebarOpen]=useState(false);
   const searchRef = useRef(null);
+  const menuRef=useRef(null), sidebarRef=useRef(null);
+  useEffect(()=>{
+    if(!sidebarOpen)return;
+    const previousOverflow=document.body.style.overflow;
+    document.body.style.overflow='hidden';
+    sidebarRef.current?.querySelector('.sidebar-close')?.focus();
+    const media=window.matchMedia('(max-width: 680px)');
+    const resize=()=>{if(!media.matches)setSidebarOpen(false);};
+    const keydown=e=>{
+      if(e.key==='Escape')setSidebarOpen(false);
+      if(e.key==='Tab'){
+        const focusable=[...sidebarRef.current.querySelectorAll('a[href], button:not([disabled])')];
+        if(!focusable.length)return;
+        if(e.shiftKey&&document.activeElement===focusable[0]){e.preventDefault();focusable.at(-1).focus();}
+        else if(!e.shiftKey&&document.activeElement===focusable.at(-1)){e.preventDefault();focusable[0].focus();}
+      }
+    };
+    media.addEventListener('change',resize);
+    window.addEventListener('keydown',keydown);
+    return ()=>{
+      document.body.style.overflow=previousOverflow;
+      media.removeEventListener('change',resize);window.removeEventListener('keydown',keydown);
+      if(media.matches)menuRef.current?.focus();
+    };
+  },[sidebarOpen]);
   useEffect(() => {
     const shortcut = event => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -51,7 +77,7 @@ export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd
     return () => window.removeEventListener('keydown', shortcut);
   }, []);
   const low = items.filter(x => x.stock_status === 'Low on Stock' || x.stock_status === 'Out of Stock');
-  const go = next => { setPage(next); setAlerts(false); };
+  const go = next => { setPage(next); setAlerts(false);setSidebarOpen(false); };
   const nav = [
     ['overview', 'Overview', LayoutGrid], ['inventory', 'All inventory', Package],
     ['supply', 'Daily Supply', CalendarDays],
@@ -65,17 +91,23 @@ export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd
   ];
   const titles = { overview:'Overview', inventory:'All inventory', supply:'Daily Supply', purchase:'Daily Purchase', ingredients:'Ingredients', kitchenSupplies:'Kitchen equipment & crockery', restock:'Purchase schedule', operations:'Operations & IT',deduct:'Deduct stock',activity:'Daily Activity Log',alerts:'Stock alerts' };
   return <div className="shell workspace-shell">
-    <aside className="sidebar workspace-sidebar"><Link to="/" className="brand-link"><Brand/></Link>
+    {sidebarOpen&&<button className="sidebar-backdrop" aria-label="Close navigation" tabIndex={-1} onClick={()=>setSidebarOpen(false)}/>}
+    <aside ref={sidebarRef} id="workspace-sidebar" className={'sidebar workspace-sidebar'+(sidebarOpen?' is-open':'')}
+      role={sidebarOpen?'dialog':undefined} aria-modal={sidebarOpen?true:undefined} aria-label="Workspace navigation">
+      <div className="sidebar-brand-row"><Link to="/" className="brand-link" onClick={()=>setSidebarOpen(false)}><Brand/></Link>
+        <button className="sidebar-close" aria-label="Close navigation" onClick={()=>setSidebarOpen(false)}><X size={20}/></button></div>
       <div className="workspace workspace-select"><span className="workspace-icon"><HomeIcon size={17}/></span><span><b>{auth.user.team_name || 'Restaurant'}</b><small>Restaurant workspace</small></span><ChevronDown size={15}/></div>
       <div className="side-label">WORKSPACE</div>
       <nav>{nav.map(([key, label, Icon]) => <button key={key} className={'nav ' + (page === key ? 'active' : '')} onClick={() => go(key)}><Icon size={18}/><span>{label}</span></button>)}
-        {auth.user.role==='chef'&&<Link className="nav" to="/kitchen"><ClipboardList size={18}/><span>Kitchen portal</span></Link>}
-        {(supervisor || auth.user.role === 'admin') && <button className="nav" onClick={onInvite}><Users size={18}/><span>Team</span></button>}
+        {auth.user.role==='chef'&&<Link className="nav" to="/kitchen" onClick={()=>setSidebarOpen(false)}><ClipboardList size={18}/><span>Kitchen portal</span></Link>}
+        {(supervisor || auth.user.role === 'admin') && <button className="nav" onClick={()=>{setSidebarOpen(false);onInvite();}}><Users size={18}/><span>Team</span></button>}
       </nav>
       <div className="sidebar-space"/>
       <div className="workspace-profile"><span className="avatar">{auth.user.full_name?.[0] || 'M'}</span><span><b>{auth.user.full_name}</b><small>{auth.user.role.replaceAll('_',' ')}</small></span><button onClick={onLogout} title="Sign out"><LogOut size={17}/></button></div>
     </aside>
     <main className="main workspace-main"><header className="topbar workspace-topbar">
+      <button ref={menuRef} className="sidebar-toggle" aria-label="Open navigation" aria-controls="workspace-sidebar"
+        aria-expanded={sidebarOpen} onClick={()=>setSidebarOpen(true)}><Menu size={20}/></button>
       <div className="breadcrumbs"><span>Workspace</span><i>/</i><b>{titles[page]}</b></div>
       <div className="top-right"><div className="global-search"><Search size={16}/><input ref={searchRef} aria-label="Search inventory" placeholder="Search inventory..." value={search} onChange={e => {setSearch(e.target.value); if(page !== 'inventory') go('inventory');}}/><kbd>⌘ K</kbd></div>
         <div className="alert-wrap"><button className="top-control" title="Stock alerts" onClick={() => setAlerts(!alerts)}><Bell size={17}/>{low.length > 0 && <i/>}</button>
