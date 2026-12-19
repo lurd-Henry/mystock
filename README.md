@@ -2,6 +2,14 @@
 
 Role-based restaurant stock tracking built with React, Express, PostgreSQL, Neon, Render, and Shopify order webhooks.
 
+## Simplified inventory
+
+The inventory screen shows item name, category, weight, count, price, low stock count and low stock weight. The first positive receipt for each measure sets its initial amount. Its low stock limit is one quarter of that amount, and subsequent receipts leave the limit unchanged. Changing the count unit after its stock reaches zero starts a new baseline for that unit. Weight limits are rounded to three decimal places, with a minimum of 0.001 for positive starting weight.
+
+For an existing database, apply migrations 008 and 009 in order after earlier migrations. Migration 008 uses the earliest recorded receipt for each measure, or the current balance if no receipt exists, and recalculates existing limits. Migration 009 copies descriptions and storage locations to `inventory_legacy_details` before removing those two columns from `inventory_items`. System IDs, unit labels, Shopify links, and movement history remain in use. The old seafood location script applies only to databases before migration 009.
+
+Price is optional and can be edited from the inventory screen. When both measures are entered, choose which unit the price applies to. Existing items with prices for both units retain both values.
+
 ## Run locally
 
 1. Create a Neon PostgreSQL database and run [`server/database/schema.sql`](server/database/schema.sql) in its SQL editor. For an existing database, apply any pending migrations `001` through `006` in numeric order (skip migrations you already ran).
