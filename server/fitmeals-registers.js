@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+
 // Data operations for the separate FitMeals registers.
 // Team and recorder identifiers are supplied by the calling application.
 export async function listIngredients(pool,teamId,date) {
@@ -37,4 +39,28 @@ export async function listKitchenSupplies(pool,teamId) {
   const {rows}=await pool.query(`SELECT id,name,brand,description,quantity_description,item_condition
     FROM kitchen_supply_register WHERE team_id=$1 ORDER BY lower(name),id`,[teamId]);
   return rows;
+}
+
+export async function listKitchenIngredients(pool,teamId) {
+  const {rows}=await pool.query(`SELECT id,name,source_unit FROM ingredient_catalog
+    WHERE team_id=$1 ORDER BY lower(name),id`,[teamId]);
+  return rows;
+}
+
+export async function importFitMeals(pool,teamId) {
+  if(typeof teamId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(teamId))
+    throw new Error('A valid restaurant team is required.');
+  const template=await readFile(new URL('./database/fitmeals_import.sql',import.meta.url),'utf8');
+  const sql=template.replace('00000000-0000-0000-0000-000000000000',teamId);
+  const db=await pool.connect();
+  try {
+    await db.query(sql);
+    const {rows}=await db.query(`SELECT
+      (SELECT count(*)::int FROM ingredient_catalog WHERE team_id=$1 AND source_key LIKE 'fitmeals-ingredients:%') AS ingredients,
+      (SELECT count(*)::int FROM kitchen_supply_register WHERE team_id=$1 AND source_key LIKE 'fitmeals-supplies:%') AS supplies,
+      (SELECT count(*)::int FROM inventory_import_details d JOIN inventory_items i ON i.id=d.item_id
+        WHERE i.team_id=$1 AND d.source_name='FITMEALS INVENTORY - Inventory Stock.csv') AS inventory`,[teamId]);
+    return rows[0];
+  } catch(error) {await db.query('ROLLBACK');throw error;}
+  finally {db.release();}
 }

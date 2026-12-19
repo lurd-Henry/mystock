@@ -1,4 +1,6 @@
 import { Router } from "express";
+import { readKitchenDays } from "./kitchen-ledger.js";
+import { listKitchenIngredients } from "./fitmeals-registers.js";
 
 export const normalizeName = value => String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -114,6 +116,18 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
     } catch {res.status(500).json({message:"Could not load stock alerts."});}
   });
   router.get("/activity", authenticate, allow("inventory_supervisor","admin","chef"), async (req,res) => {
+    if (req.query.view==="kitchen") {
+      const start=String(req.query.start||""), end=String(req.query.end||"");
+      const valid=d=>/^\d{4}-\d{2}-\d{2}$/.test(d)&&!Number.isNaN(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
+      if(!valid(start)||!valid(end)||start>end||Date.parse(end)-Date.parse(start)>6*86400000)
+        return res.status(400).json({message:"Choose a valid daily or weekly period."});
+      try {
+        const [ledger,ingredients]=await Promise.all([
+          readKitchenDays(pool,req.user.teamId,start,end),listKitchenIngredients(pool,req.user.teamId)
+        ]);
+        return res.json({...ledger,ingredients});
+      } catch {return res.status(400).json({message:"Could not load kitchen usage for this period."});}
+    }
     const date=String(req.query.date || "");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date)) || new Date(date).toISOString().slice(0,10)!==date)
       return res.status(400).json({message:"Choose a valid reporting date."});

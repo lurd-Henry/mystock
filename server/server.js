@@ -10,6 +10,8 @@ import { createOperationsRouter } from "./operations.js";
 import { createStaffPermissionsRouter } from "./staff-permissions.js";
 import { createInventoryWorkflows, lockInventoryName, inventoryEvent, convertStockUnits } from "./inventory-workflows.js";
 import { createDailySupplyRouter, createDailyPurchaseRouter, saveDailyRegister } from "./daily-supply.js";
+import { listIngredients, listKitchenSupplies, listKitchenIngredients, recordIngredientUsage, importFitMeals } from "./fitmeals-registers.js";
+import { readKitchenDays, updateKitchenDay } from "./kitchen-ledger.js";
 
 import pool from "./config/db.js";
 
@@ -169,6 +171,19 @@ app.get("/api/inventory", authenticate, async (req, res) => {
 });
 
 app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (req, res) => {
+    if (req.body?.fitMealsAction !== undefined) {
+        try {
+            const action=req.body.fitMealsAction;
+            if (action==="ingredients") {
+                const {validSupplyDate}=await import("./daily-supply.js");
+                if (!validSupplyDate(req.body.date)) return res.status(400).json({message:"Choose a valid usage date."});
+                return res.json({rows:await listIngredients(pool,req.user.teamId,req.body.date)});
+            }
+            if (action==="supplies") return res.json({rows:await listKitchenSupplies(pool,req.user.teamId)});
+            if (action==="import") return res.json({counts:await importFitMeals(pool,req.user.teamId)});
+            return res.status(400).json({message:"Unknown register action."});
+        } catch { return res.status(500).json({message:"Could not load or import the FitMeals registers. Check that migrations through 014 have been applied."}); }
+    }
     if (req.body?.dailyRegister !== undefined) return saveDailyRegister(pool,req.body.dailyRegister,req,res);
     const { specialId = "", itemName, category = "", storageLocation = "", unit = "kg", countUnit = "pieces", quantity = 0, countQuantity = 0, unitValue = 0, countUnitValue = 0, shopifyVariantId = "" } = req.body || {};
     const qty = Number(quantity || 0), countQty = Number(countQuantity || 0);
@@ -268,6 +283,15 @@ app.post("/api/inventory/:id/receive", authenticate, allow("inventory_supervisor
 });
 
 app.post("/api/inventory/:id/withdraw", authenticate, allow("chef"), async (req, res) => {
+    if (req.body?.kitchenAction) {
+        try {
+            if (req.body.kitchenAction==="updateDay")
+                return res.json(await updateKitchenDay(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values || {}));
+            if (req.body.kitchenAction==="ingredientUsage")
+                return res.status(201).json(await recordIngredientUsage(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values || {}));
+            return res.status(400).json({message:"Unknown kitchen action."});
+        } catch (error) {return res.status(409).json({message:error.message || "Could not save kitchen usage."});}
+    }
     const amount = Number(req.body?.amount || 0), countAmount = Number(req.body?.countAmount || 0);
     if (!Number.isFinite(amount) || amount < 0 || !Number.isFinite(countAmount) || !Number.isInteger(countAmount) || countAmount < 0 || (amount === 0 && countAmount === 0)) return res.status(400).json({ message: "Enter a positive amount by weight or a whole count amount, or both." });
     const client = await pool.connect();
