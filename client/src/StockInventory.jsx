@@ -34,9 +34,9 @@ export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdr
     <section className="inventory" ref={panel}>
       <div className="inventory-head"><div><h2>Inventory items</h2><p>Low stock limits are one quarter of the first amount added.</p></div><button className="fullscreen-button" onClick={toggleFullscreen}>{fullscreen ? <Minimize2 size={15}/> : <Maximize2 size={15}/>} {fullscreen ? 'Exit full screen' : 'Full screen'}</button></div>
       <div className="toolbar"><div className="search"><Search size={16}/><input placeholder="Search item name" value={search} onChange={e => setSearch(e.target.value)}/></div><label className="category-filter">Category<select value={category} onChange={e => setCategory(e.target.value)}><option value="">All categories</option>{categories.map(c => <option key={c}>{c}</option>)}</select></label></div>
-      <div className="table-scroll"><table className="stock-simple-table"><thead><tr><th>ITEM NAME</th><th>CATEGORY</th><th>WEIGHT</th><th>COUNT</th><th>PRICE</th><th>LOW STOCK COUNT</th><th>LOW STOCK WEIGHT</th><th>STATUS</th><th>ACTIONS</th></tr></thead>
-        <tbody>{loading ? <tr><td colSpan="9" className="empty">Loading inventory…</td></tr> : !filtered.length ? <tr><td colSpan="9" className="empty"><Boxes size={20}/> No items found.</td></tr> : filtered.map(x => <tr key={x.id}>
-          <td><b>{x.item_name}</b></td><td>{x.category || 'Uncategorized'}</td>
+      <div className="table-scroll"><table className="stock-simple-table"><thead><tr><th>ITEM NAME</th><th>CATEGORY</th><th>STORAGE LOCATION</th><th>WEIGHT</th><th>COUNT</th><th>PRICE</th><th>LOW STOCK COUNT</th><th>LOW STOCK WEIGHT</th><th>STATUS</th><th>ACTIONS</th></tr></thead>
+        <tbody>{loading ? <tr><td colSpan="10" className="empty">Loading inventory…</td></tr> : !filtered.length ? <tr><td colSpan="10" className="empty"><Boxes size={20}/> No items found.</td></tr> : filtered.map(x => <tr key={x.id}>
+          <td><b>{x.item_name}</b></td><td>{x.category || 'Uncategorized'}</td><td>{x.storage_location || '—'}</td>
           <td>{number(x.quantity)} {x.unit || 'kg'}</td><td>{number(x.count_quantity)} {x.count_unit || 'pieces'}</td>
           <td>{Number(x.unit_value) > 0 && <div>{naira(x.unit_value)} / {x.unit || 'kg'}</div>}{Number(x.count_unit_value) > 0 && <div>{naira(x.count_unit_value)} / {x.count_unit || 'pieces'}</div>}{!Number(x.unit_value) && !Number(x.count_unit_value) && '—'}</td>
           <td>{number(x.minimum_count_quantity)} {x.count_unit || 'pieces'}</td><td>{number(x.minimum_stock)} {x.unit || 'kg'}</td>
@@ -96,6 +96,7 @@ export function EditStockDetails({ data, onClose, onSubmit }) {
   const item = data.item;
   const [name, setName] = useState(item.item_name);
   const [category, setCategory] = useState(item.category || '');
+  const [storageLocation,setStorageLocation] = useState(item.storage_location || '');
   const [basis, setBasis] = useState(Number(item.count_unit_value) && !Number(item.unit_value) ? 'count' : 'weight');
   const [price, setPrice] = useState(Number(item.unit_value) || Number(item.count_unit_value) ? String(Number(item.unit_value) || Number(item.count_unit_value)) : '');
   const [unit,setUnit]=useState(item.unit||''),[countUnit,setCountUnit]=useState(item.count_unit||'pieces');
@@ -110,7 +111,7 @@ export function EditStockDetails({ data, onClose, onSubmit }) {
   }
   async function submit(e) {
     e.preventDefault(); setBusy(true); setError('');
-    try { await onSubmit('/api/inventory/' + item.id + '/details', { itemName: name, category, price, priceBasis: basis,
+    try { await onSubmit('/api/inventory/' + item.id + '/details', { itemName: name, category, storageLocation, price, priceBasis: basis,
       ...(unit!==(item.unit||'')?{unit,weightFactor}:{}),...(countUnit!==(item.count_unit||'pieces')?{countUnit,countFactor}:{}) }); }
     catch (err) { setError(err.message); } finally { setBusy(false); }
   }
@@ -119,6 +120,7 @@ export function EditStockDetails({ data, onClose, onSubmit }) {
     <h2>Edit item details</h2><form className="stack dialog-form" onSubmit={submit}>
       <label>Item name<input required maxLength={150} value={name} onChange={e => setName(e.target.value)}/></label>
       <label>Category<input required maxLength={100} value={category} onChange={e => setCategory(e.target.value)}/></label>
+      <label>Storage location<input maxLength={150} value={storageLocation} onChange={e=>setStorageLocation(e.target.value)} placeholder="e.g. Walk-in Cooler"/></label>
       <label>Weight unit<input maxLength={30} value={unit} onChange={e=>setUnit(e.target.value)}/></label>
       {unit!==(item.unit||'')&&<label>New weight units per old unit<input required type="number" min="0.000001" step="any" value={weightFactor} onChange={e=>{setWeightFactor(e.target.value);if(basis==='weight'&&Number(e.target.value)>0)setPrice(String(Math.round(Number(item.unit_value||0)/Number(e.target.value)*100)/100));}}/><small>Balances and thresholds will be converted.</small></label>}
       <label>Count unit<input maxLength={30} value={countUnit} onChange={e=>setCountUnit(e.target.value)}/></label>

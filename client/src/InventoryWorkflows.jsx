@@ -65,7 +65,7 @@ function ModalFrame({title,onClose,children}) {
 
 export function SmartAdd({token,onClose,onSubmit}) {
   const [name,setName]=useState(''),[selected,setSelected]=useState(null),[editing,setEditing]=useState(false);
-  const [form,setForm]=useState({category:'',unit:'kg',countUnit:'pieces',weight:'',count:'',price:'',basis:'weight'});
+  const [form,setForm]=useState({category:'',storageLocation:'',unit:'kg',countUnit:'pieces',weight:'',count:'',price:'',basis:'weight'});
   const [error,setError]=useState(''),[busy,setBusy]=useState(false),[match,setMatch]=useState(null);
   const requestId=useRef(crypto.randomUUID());
   const selectSequence=useRef(0);
@@ -91,7 +91,7 @@ export function SmartAdd({token,onClose,onSubmit}) {
         await onSubmit('/api/inventory/'+selected.id+'/receive',{amount:weight,countAmount:count,countUnit:selected.count_unit,requestId:requestId.current});
       } else {
         const basis=weight&&count?form.basis:count?'count':'weight';
-        await onSubmit('/api/inventory',{itemName:name,category:form.category,unit:form.unit,countUnit:form.countUnit,
+        await onSubmit('/api/inventory',{itemName:name,category:form.category,storageLocation:form.storageLocation,unit:form.unit,countUnit:form.countUnit,
           quantity:weight,countQuantity:count,unitValue:basis==='weight'?Number(form.price||0):0,countUnitValue:basis==='count'?Number(form.price||0):0});
       }
     } catch(err){setError(err.message);if(err.code==='DUPLICATE_ITEM')setMatch(err.item);}
@@ -104,7 +104,8 @@ export function SmartAdd({token,onClose,onSubmit}) {
         <div className="workflow-actions"><button type="button" className="secondary" onClick={()=>setEditing(true)}><Edit3 size={14}/> Edit item</button>
           <button type="button" className="secondary" onClick={clear}>Cancel selection</button></div></div>:
         <><ItemPicker token={token} value={name} onChange={v=>{selectSequence.current++;setBusy(false);setName(v);setMatch(null);}} onSelect={select} autoFocus/>
-          <label>Category<input required maxLength={100} value={form.category} onChange={e=>update('category',e.target.value)}/></label></>}
+          <label>Category<input required maxLength={100} value={form.category} onChange={e=>update('category',e.target.value)}/></label>
+          <label>Storage location <small>Optional</small><input maxLength={150} value={form.storageLocation} onChange={e=>update('storageLocation',e.target.value)}/></label></>}
       {(!selected||selected.initial_weight!=null||selected.initial_count==null)&&<div className="form-row"><label>{selected?'Additional weight':'Weight'}<input type="number" min="0" step="0.001" value={form.weight} onChange={e=>update('weight',e.target.value)}/></label>
         <label>Weight unit<input disabled={!!selected} required={Number(form.weight)>0} value={form.unit} onChange={e=>update('unit',e.target.value)}/></label></div>}
       {(!selected||selected.initial_count!=null||selected.initial_weight==null)&&<div className="form-row"><label>{selected?'Additional count':'Count'}<input type="number" min="0" step="1" value={form.count} onChange={e=>update('count',e.target.value)}/></label>

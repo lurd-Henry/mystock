@@ -1,0 +1,8 @@
+.fm-register { min-width:0; }
+.fm-filters, .fm-form { display:flex; flex-wrap:wrap; gap:12px; align-items:end; margin:16px 0; }
+.fm-filters label, .fm-form label { display:grid; gap:5px; font-size:14px; color:#555970; }
+.fm-filters input, .fm-form input, .fm-form select { min-height:42px; padding:8px 10px; border:1px solid #d6d5e5; border-radius:8px; background:white; color:#24243a; }
+.fm-table-wrap { overflow:auto; border:1px solid #e0e1eb; border-radius:12px; background:white; }
+.fm-table-wrap table { width:100%; border-collapse:collapse; text-align:left; }
+.fm-table-wrap th, .fm-table-wrap td { padding:12px; border-bottom:1px solid #e7e7ef; }
+.fm-table-wrap th { color:#575b72; font-size:12px; }
