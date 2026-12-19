@@ -7,6 +7,7 @@ import { InventoryView, StockDialog, EditStockDetails } from './StockInventory.j
 import { Brand, Overview, Workspace } from './WorkspaceUI.jsx';
 import Home from './PublicHome.jsx';
 import { SmartAdd, SupervisorDeduction, DailyActivity, StockManagement, StockAlerts } from './InventoryWorkflows.jsx';
+import DailySupply from './DailySupply.jsx';
 
 const roleNames = { admin: 'Administrator', inventory_supervisor: 'Supervisor', chef: 'Chef', hostess: 'Hostess' };
 const isUsageTracked = item => !['stationery','stationary','cutlery','cutleries','tissue','tissues','cleaningmaterial','cleaningmaterials'].includes(String(item.category||'').toLowerCase().replace(/[^a-z]/g,''));
@@ -51,6 +52,7 @@ function Dashboard({auth,onLogout}){
   return <><Workspace auth={auth} items={items} page={page} setPage={setPage} onLogout={onLogout} onInvite={()=>setDialog({type:'invite'})} search={search} setSearch={setSearch}>
     {page==='overview'?<Overview auth={auth} items={items} loading={loading} onAdd={()=>setDialog({type:'add'})} onInventory={()=>setPage('inventory')}/>:
      page==='inventory'?<InventoryView auth={auth} items={items} loading={loading} search={search} setSearch={setSearch} onEdit={item=>setDialog({type:'edit',item})} onManage={(item,mode)=>setDialog({type:'manage',item,mode})} onAdd={()=>setDialog({type:'add'})} onReceive={item=>setDialog({type:'receive',item})} onWithdraw={item=>setDialog({type:'withdraw',item})}/>:
+     page==='supply'?<DailySupply token={auth.token}/>:
      page==='deduct'?<SupervisorDeduction token={auth.token} onDone={async()=>{await load();setPage('activity');}}/>:
      page==='activity'?<DailyActivity token={auth.token} role={auth.user.role} items={items} onChanged={load}/>:
      page==='alerts'?<StockAlerts token={auth.token} onManage={supervisor?(item,refresh)=>setDialog({type:'manage',item,refresh}):null}/>:

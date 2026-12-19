@@ -1,0 +1,143 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarDays, ChartNoAxesColumn, ClipboardList, Clock3 } from 'lucide-react';
+import './kitchen-portal.css';
+
+const zone='Africa/Lagos';
+function lagosDate(now) {
+  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now);
+  const get=t=>parts.find(p=>p.type===t)?.value;
+  return get('year')+'-'+get('month')+'-'+get('day');
+}
+function shift(date,days) {
+  const d=new Date(date+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+days);return d.toISOString().slice(0,10);
+}
+function monday(date) {
+  const day=new Date(date+'T12:00:00Z').getUTCDay();return shift(date,-((day+6)%7));
+}
+function label(date,options={day:'numeric',month:'short'}) {
+  return new Date(date+'T12:00:00Z').toLocaleDateString('en-GB',{timeZone:'UTC',...options});
+}
+function quantities(row) {
+  return [Number(row.weight)>0?Number(row.weight)+' '+(row.weight_unit||'kg'):'',
+    Number(row.item_count)>0?Number(row.item_count)+' '+(row.count_unit||'pieces'):''].filter(Boolean).join(' / ')||'—';
+}
+function balance(row) {return Number(row.opening_portions)+Number(row.prepared_portions)-Number(row.used_portions);}
+
+function UsageRow({row,editable,save}) {
+  const total=Number(row.opening_portions)+Number(row.prepared_portions);
+  const [portion,setPortion]=useState(String(total)),[used,setUsed]=useState(String(row.used_portions));
+  const [status,setStatus]=useState(''),[busy,setBusy]=useState(false),[expanded,setExpanded]=useState(false);
+  useEffect(()=>{setPortion(String(total));setUsed(String(row.used_portions));},[total,row.used_portions,row.version]);
+  const valid=portion!==''&&used!==''&&Number.isSafeInteger(Number(portion))&&Number.isSafeInteger(Number(used))&&
+    Number(portion)>=Number(row.opening_portions)&&Number(used)>=0&&Number(used)<=Number(portion);
+  async function submit() {
+    if(!valid){setStatus('Used must be between zero and the total portions.');return;}
+    setBusy(true);setStatus('Saving…');
+    try {await save(row.id,{total:Number(portion),used:Number(used),version:row.version});setStatus('Saved');}
+    catch(e){setStatus(e.message||'Could not save.');}
+    finally {setBusy(false);}
+  }
+  return <article className="kp-row">
+    <div className="kp-row-heading"><div><b>{row.item_name}</b><small>{quantities(row)}</small></div>
+      {row.carried_forward&&<span className="kp-tag">Carried forward</span>}</div>
+    <div className="kp-cells">
+      <label>Portion{editable?<input aria-label={'Portion for '+row.item_name} type="number" min={row.opening_portions} step="1" value={portion} onChange={e=>{setPortion(e.target.value);setStatus('');}}/>:<strong>{total}</strong>}</label>
+      <label>Amount used{editable?<input aria-label={'Amount used for '+row.item_name} type="number" min="0" step="1" value={used} onChange={e=>{setUsed(e.target.value);setStatus('');}}/>:<strong>{row.used_portions}</strong>}</label>
+      <div>Remaining<strong>{valid?Number(portion)-Number(used):'—'}</strong></div>
+    </div>
+    {editable&&<div className="kp-actions"><button className="primary" disabled={busy||!valid} onClick={submit}>Save</button><span role="status">{status}</span></div>}
+    <button className="kp-details-button" onClick={()=>setExpanded(!expanded)} aria-expanded={expanded}>{expanded?'Hide details':'Item details'}</button>
+    {expanded&&<div className="kp-details"><span>Received by {row.received_name||'Not recorded'}</span>
+      <span>Recorded by {row.recorded_name||'Not recorded'}</span><span>Received {new Date(row.received_at).toLocaleString('en-GB',{timeZone:zone})} WAT</span>
+      <span>Source transaction {row.transaction_id}</span><span>Opening portions {row.opening_portions}</span></div>}
+  </article>;
+}
+
+function WeeklyTable({days,start,end}) {
+  const batches=useMemo(()=>{
+    const map=new Map();
+    [...days].sort((a,b)=>a.usage_date.localeCompare(b.usage_date)).forEach(d=>{
+      const b=map.get(d.batch_id)||{row:d,prepared:0,used:0,remaining:0,days:[]};
+      b.prepared+=Number(d.prepared_portions);b.used+=Number(d.used_portions);b.remaining=balance(d);b.days.push(d);map.set(d.batch_id,b);
+    });return [...map.values()];
+  },[days]);
+  const prepared=batches.reduce((a,b)=>a+b.prepared,0), used=batches.reduce((a,b)=>a+b.used,0), remaining=batches.reduce((a,b)=>a+b.remaining,0);
+  const received=batches.filter(b=>b.row.received_date>=start&&b.row.received_date<=end);
+  const unique=new Set(received.map(b=>b.row.item_id)).size;
+  function receivedUnits(quantity,unit) {
+    const totals=new Map();
+    received.forEach(({row})=>{
+      const amount=Number(row[quantity]||0), name=row[unit];
+      if(amount>0&&name)totals.set(name,(totals.get(name)||0)+amount);
+    });
+    return [...totals].map(([name,amount])=>Number(amount.toFixed(3))+' '+name).join(' / ')||'0';
+  }
+  const carried=batches.filter(b=>b.days.some(d=>d.usage_date===start&&d.carried_forward)).length;
+  const chart=Array.from({length:7},(_,i)=>{
+    const date=shift(start,i);return {date,used:days.filter(d=>d.usage_date===date).reduce((a,d)=>a+Number(d.used_portions),0)};
+  });
+  const max=Math.max(1,...chart.map(d=>d.used));
+  return <>
+    <div className="kp-stats">{[['Items received',unique],['Portions prepared',prepared],['Portions used',used],['Closing portions',remaining],['Carried batches',carried]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v}</strong></div>)}</div>
+    <section className="kp-panel"><h2>Received this week</h2><p>Weight by unit · {receivedUnits('weight','weight_unit')}</p>
+      <p>Count by unit · {receivedUnits('item_count','count_unit')}</p></section>
+    <section className="kp-panel"><h2>Daily portions used</h2><div className="kp-chart">{chart.map(d=><div key={d.date}><b>{d.used}</b><i style={{height:(d.used/max*90)+'px'}}/><small>{label(d.date,{weekday:'short'})}</small></div>)}</div></section>
+    <section className="kp-panel"><h2>Weekly breakdown</h2>{!batches.length&&<p>No usage recorded.</p>}
+      {batches.map(b=><details className="kp-week-batch" key={b.row.batch_id}><summary><b>{b.row.item_name}</b>
+        <small>Taken {received.includes(b)?quantities(b.row):'Before this week'} · Prepared {b.prepared} · Used {b.used} · Remaining {b.remaining}</small></summary>
+        {b.days.map(d=><p key={d.id}>{label(d.usage_date)} · Opening {d.opening_portions} · Prepared {d.prepared_portions} · Used {d.used_portions} · Closing {balance(d)}</p>)}</details>)}
+    </section>
+  </>;
+}
+
+// readDays(start,end) returns {today,days}; saveDay(id,values) persists and returns the updated row.
+// Supply these adapters from the application's existing data layer.
+export default function KitchenPortal({readDays,saveDay,onExit}) {
+  const [now,setNow]=useState(()=>new Date()),[selected,setSelected]=useState(()=>lagosDate(new Date()));
+  const [mode,setMode]=useState('daily'),[week,setWeek]=useState(()=>monday(lagosDate(new Date())));
+  const [days,setDays]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0);
+  const today=lagosDate(now);
+  const previousToday=useRef(today);
+  useEffect(()=>{const timer=setInterval(()=>setNow(new Date()),1000);return()=>clearInterval(timer);},[]);
+  useEffect(()=>{
+    const prior=previousToday.current;
+    if(prior!==today){setSelected(s=>s===prior?today:s);previousToday.current=today;}
+  },[today]);
+  const start=mode==='weekly'?week:selected;
+  const end=mode==='weekly'?(shift(week,6)>today?today:shift(week,6)):selected;
+  useEffect(()=>{
+    let active=true;setLoading(true);setError('');setDays([]);
+    readDays(start,end).then(data=>{if(active)setDays(data.days||[]);}).catch(e=>{if(active)setError(e.message);})
+      .finally(()=>{if(active)setLoading(false);});
+    return()=>{active=false;};
+  },[readDays,start,end,revision]);
+  async function save(id,values) {
+    const result=await saveDay(id,values);
+    setDays(rows=>rows.map(r=>r.id===id?{...r,...result}:r));
+  }
+  function goToday(){setSelected(today);setWeek(monday(today));setMode('daily');}
+  return <main className="kitchen-portal">
+    <header className="kp-header"><b>MyStock <span>Kitchen</span></b>{onExit&&<button onClick={onExit}>Exit</button>}</header>
+    <div className="kp-content">
+      {mode==='daily'?<><section className="kp-intro"><small>KITCHEN USAGE</small>
+        <h1>{selected===today?'Today’s kitchen usage':'Daily kitchen usage'}</h1>
+        <p>{label(selected,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</p>
+        <p><Clock3 size={15}/> {now.toLocaleTimeString('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit'})} WAT</p></section>
+        <div className="kp-date"><button onClick={()=>setSelected(shift(selected,-1))}>Previous</button>
+          <input type="date" aria-label="Usage date" value={selected} max={today} onChange={e=>e.target.value&&setSelected(e.target.value)}/>
+          <button disabled={selected>=today} onClick={()=>setSelected(shift(selected,1))}>Next</button></div>
+        <p className="kp-notice">Daily usage is automatically locked at 12:00 AM WAT. Previous-day records are available for viewing but cannot be edited.</p>
+      </>:<section className="kp-intro"><small>KITCHEN ANALYTICS</small><h1>Weekly kitchen usage</h1>
+        <p>{label(week)} – {label(shift(week,6),{day:'numeric',month:'long',year:'numeric'})}</p>
+        <div className="kp-date"><button onClick={()=>setWeek(shift(week,-7))}>Previous week</button>
+          <button disabled={week>=monday(today)} onClick={()=>setWeek(shift(week,7))}>Next week</button></div></section>}
+      {error&&<p className="kp-notice" role="alert">{error}</p>}
+      {loading?<p>Loading usage…</p>:mode==='weekly'?<WeeklyTable days={days} start={start} end={end}/>:
+        !days.length?<p className="kp-panel">No kitchen usage recorded for this date.</p>:
+        days.map(row=><UsageRow key={row.id} row={row} editable={selected===today} save={save}/>)}
+    </div>
+    <nav className="kp-nav"><button className={mode==='daily'&&selected===today?'active':''} onClick={goToday}><CalendarDays size={20}/>Today</button>
+      <button className={mode==='daily'&&selected!==today?'active':''} onClick={()=>setMode('daily')}><ClipboardList size={20}/>Daily</button>
+      <button className={mode==='weekly'?'active':''} onClick={()=>{setWeek(monday(today));setMode('weekly');}}><ChartNoAxesColumn size={20}/>Weekly</button></nav>
+  </main>;
+}
