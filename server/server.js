@@ -168,11 +168,11 @@ app.get("/api/inventory", authenticate, async (req, res) => {
 });
 
 app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (req, res) => {
-    const { specialId = "", itemName, category = "", unit = "kg", countUnit = "pieces", quantity = 0, countQuantity = 0, unitValue = 0, countUnitValue = 0, shopifyVariantId = "" } = req.body || {};
+    const { specialId = "", itemName, category = "", storageLocation = "", unit = "kg", countUnit = "pieces", quantity = 0, countQuantity = 0, unitValue = 0, countUnitValue = 0, shopifyVariantId = "" } = req.body || {};
     const qty = Number(quantity || 0), countQty = Number(countQuantity || 0);
     const min = qty > 0 ? Math.max(0.001, Math.round(qty * 250) / 1000) : 0, minCount = countQty / 4;
     const price = Number(unitValue || 0), countPrice = Number(countUnitValue || 0);
-    if (!itemName?.trim() || String(specialId).trim().length > 40 || !Number.isFinite(qty) || qty < 0 || !Number.isFinite(countQty) || !Number.isInteger(countQty) || countQty < 0 || (qty > 0 && !unit?.trim()) || (countQty > 0 && !countUnit?.trim()) || !Number.isFinite(min) || min < 0 || !Number.isFinite(minCount) || minCount < 0 || !Number.isFinite(price) || price < 0 || !Number.isFinite(countPrice) || countPrice < 0)
+    if (typeof storageLocation !== "string" || storageLocation.trim().length > 150 || !itemName?.trim() || String(specialId).trim().length > 40 || !Number.isFinite(qty) || qty < 0 || !Number.isFinite(countQty) || !Number.isInteger(countQty) || countQty < 0 || (qty > 0 && !unit?.trim()) || (countQty > 0 && !countUnit?.trim()) || !Number.isFinite(min) || min < 0 || !Number.isFinite(minCount) || minCount < 0 || !Number.isFinite(price) || price < 0 || !Number.isFinite(countPrice) || countPrice < 0)
         return res.status(400).json({ message: "Enter a name and valid stock amounts. Add a unit for each amount you enter." });
     const client = await pool.connect();
     try {
@@ -180,8 +180,8 @@ app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (r
         const duplicate = await lockInventoryName(client,req.user.teamId,itemName);
         if (duplicate) {await client.query("ROLLBACK");return res.status(409).json({code:"DUPLICATE_ITEM",message:"An item with this name already exists. Select it to receive stock.",item:duplicate});}
         const resolvedSpecialId = String(specialId).trim() || `MS-${crypto.randomBytes(8).toString("hex").toUpperCase()}`;
-        const result = await client.query(`INSERT INTO inventory_items(team_id,special_id,item_name,category,unit,count_unit,quantity,count_quantity,minimum_stock,minimum_count_quantity,unit_value,count_unit_value,shopify_variant_id,created_by,initial_weight,initial_count)
-          VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,NULLIF($13,''),$14,NULLIF($7::numeric,0),NULLIF($8::numeric,0)) RETURNING *`, [req.user.teamId, resolvedSpecialId, itemName.trim(), category.trim(), String(unit).trim(), String(countUnit).trim() || "pieces", qty, countQty, min, minCount, price, countPrice, String(shopifyVariantId).trim(), req.user.sub]);
+        const result = await client.query(`INSERT INTO inventory_items(team_id,special_id,item_name,category,unit,count_unit,quantity,count_quantity,minimum_stock,minimum_count_quantity,unit_value,count_unit_value,shopify_variant_id,created_by,initial_weight,initial_count,storage_location)
+          VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,NULLIF($13,''),$14,NULLIF($7::numeric,0),NULLIF($8::numeric,0),NULLIF($15,'')) RETURNING *`, [req.user.teamId, resolvedSpecialId, itemName.trim(), category.trim(), String(unit).trim(), String(countUnit).trim() || "pieces", qty, countQty, min, minCount, price, countPrice, String(shopifyVariantId).trim(), req.user.sub, storageLocation.trim()]);
         await inventoryEvent(client,req.user,result.rows[0].id,"item_added");
         if (qty > 0 || countQty > 0) await client.query(`INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,count_quantity,balance_before,balance_after,count_balance_before,count_balance_after,notes,weight_unit_snapshot,count_unit_snapshot)
           VALUES($1,$2,'stock_received',$3,$4,0,$3,0,$4,'Opening stock',$5,$6)`, [result.rows[0].id, req.user.sub, qty, countQty, result.rows[0].unit,result.rows[0].count_unit]);
@@ -199,10 +199,11 @@ app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (r
 });
 
 app.patch("/api/inventory/:id/details", authenticate, allow("inventory_supervisor"), async (req, res) => {
-    const { itemName, category, price, priceBasis } = req.body || {};
+    const { itemName, category, price, priceBasis, storageLocation } = req.body || {};
     const amount = price === "" || price == null ? 0 : Number(price);
     if (typeof itemName !== "string" || !itemName.trim() || itemName.trim().length > 150 ||
         typeof category !== "string" || !category.trim() || category.trim().length > 100 ||
+        (storageLocation !== undefined && (typeof storageLocation !== "string" || storageLocation.trim().length > 150)) ||
         !["weight", "count"].includes(priceBasis) || !Number.isFinite(amount) || amount < 0)
         return res.status(400).json({ message: "Enter a valid name, category and optional price." });
     const client=await pool.connect();
@@ -218,11 +219,12 @@ app.patch("/api/inventory/:id/details", authenticate, allow("inventory_superviso
         const { rows } = await client.query(`UPDATE inventory_items SET item_name=$1,category=$2,
           unit_value=$3,count_unit_value=$4,unit=$5,count_unit=$6,quantity=$7,count_quantity=$8,
           minimum_stock=$9,minimum_count_quantity=$10,initial_weight=$11,initial_count=$12,
+          storage_location=CASE WHEN $15::boolean THEN NULLIF($16,'') ELSE storage_location END,
           updated_at=NOW() WHERE id=$13 AND team_id=$14 RETURNING *`,
           [itemName.trim(),category.trim(),priceBasis==="weight"?amount:converted.unit_value,
            priceBasis==="count"?amount:converted.count_unit_value,converted.unit,converted.count_unit,
            converted.quantity,converted.count_quantity,converted.minimum_stock,converted.minimum_count_quantity,
-           converted.initial_weight,converted.initial_count,req.params.id,req.user.teamId]);
+           converted.initial_weight,converted.initial_count,req.params.id,req.user.teamId,storageLocation!==undefined,storageLocation?.trim() || ""]);
         const conversions=[];
         if (converted.unit!==existing.unit) conversions.push("Weight unit "+existing.unit+" to "+converted.unit+" × "+req.body.weightFactor);
         if (converted.count_unit!==existing.count_unit) conversions.push("Count unit "+existing.count_unit+" to "+converted.count_unit+" × "+req.body.countFactor);
