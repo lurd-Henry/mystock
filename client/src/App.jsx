@@ -8,6 +8,8 @@ import { Brand, Overview, Workspace } from './WorkspaceUI.jsx';
 import Home from './PublicHome.jsx';
 import { SmartAdd, SupervisorDeduction, DailyActivity, StockManagement, StockAlerts } from './InventoryWorkflows.jsx';
 import DailySupply from './DailySupply.jsx';
+import KitchenPortal from './KitchenPortal.jsx';
+import { IngredientRegister, KitchenSupplyRegister } from './FitMealsRegisters.jsx';
 
 const roleNames = { admin: 'Administrator', inventory_supervisor: 'Supervisor', chef: 'Chef', hostess: 'Hostess' };
 const isUsageTracked = item => !['stationery','stationary','cutlery','cutleries','tissue','tissues','cleaningmaterial','cleaningmaterials'].includes(String(item.category||'').toLowerCase().replace(/[^a-z]/g,''));
@@ -15,9 +17,24 @@ const isUsageTracked = item => !['stationery','stationary','cutlery','cutleries'
 export default function App() {
   const [auth, setAuth] = useState(() => { try { const saved=JSON.parse(localStorage.getItem('mystock-auth')); return saved?.token&&saved?.user?.role?saved:null; } catch { localStorage.removeItem('mystock-auth'); return null; } });
   const nav = useNavigate();
-  const login = data => { setAuth(data); localStorage.setItem('mystock-auth', JSON.stringify(data)); nav('/inventory'); };
+  const login = data => { setAuth(data); localStorage.setItem('mystock-auth', JSON.stringify(data)); nav(data.user.role==='chef'?'/kitchen':'/inventory'); };
   const logout = () => { localStorage.removeItem('mystock-auth'); setAuth(null); nav('/login'); };
-  return <Routes><Route path="/" element={<Home auth={auth}/>}/><Route path="/signup" element={auth ? <Navigate to="/inventory"/> : <TeamSignup onLogin={login}/>}/><Route path="/register" element={<Navigate to="/signup" replace/>}/><Route path="/login" element={auth ? <Navigate to="/inventory"/> : <Login onLogin={login}/>}/><Route path="/me/register" element={auth ? <Navigate to="/inventory"/> : <StaffRegister onLogin={login}/>}/><Route path="/inventory" element={auth ? <Dashboard auth={auth} onLogout={logout}/> : <Navigate to="/login"/>}/><Route path="*" element={<Navigate to="/"/>}/></Routes>;
+  return <Routes><Route path="/" element={<Home auth={auth}/>}/><Route path="/signup" element={auth ? <Navigate to="/inventory"/> : <TeamSignup onLogin={login}/>}/><Route path="/register" element={<Navigate to="/signup" replace/>}/><Route path="/login" element={auth ? <Navigate to={auth.user.role==='chef'?'/kitchen':'/inventory'}/> : <Login onLogin={login}/>}/><Route path="/me/register" element={auth ? <Navigate to="/inventory"/> : <StaffRegister onLogin={login}/>}/><Route path="/inventory" element={auth ? <Dashboard auth={auth} onLogout={logout}/> : <Navigate to="/login"/>}/><Route path="/kitchen" element={!auth?<Navigate to="/login"/>:auth.user.role==='chef'?<KitchenPage token={auth.token}/>:<Navigate to="/inventory"/>}/><Route path="*" element={<Navigate to="/"/>}/></Routes>;
+}
+
+function KitchenPage({token}) {
+  const nav=useNavigate();
+  const [ingredients,setIngredients]=useState([]);
+  const readDays=useCallback(async(start,end)=>{
+    const data=await api('/api/inventory/activity?view=kitchen&start='+start+'&end='+end,{token});
+    setIngredients(data.ingredients||[]);
+    return data;
+  },[token]);
+  const saveDay=useCallback((id,values)=>api('/api/inventory/'+id+'/withdraw',{token,method:'POST',
+    body:JSON.stringify({kitchenAction:'updateDay',values})}),[token]);
+  const recordUsage=useCallback((id,values)=>api('/api/inventory/'+id+'/withdraw',{token,method:'POST',
+    body:JSON.stringify({kitchenAction:'ingredientUsage',values})}),[token]);
+  return <KitchenPortal readDays={readDays} saveDay={saveDay} ingredients={ingredients} recordUsage={recordUsage} onExit={()=>nav('/inventory')}/>;
 }
 
 function Login({onLogin,showSetup}){
@@ -47,6 +64,11 @@ function Dashboard({auth,onLogout}){
   const [items,setItems]=useState([]),[loading,setLoading]=useState(true),[dialog,setDialog]=useState(null),[toast,setToast]=useState(''),[error,setError]=useState(''),[page,setPage]=useState('overview'),[search,setSearch]=useState('');
   const supervisor=auth.user.role==='inventory_supervisor',admin=auth.user.role==='admin';
   const load=useCallback(async()=>{try{setItems((await api('/api/inventory',{token:auth.token})).items)}catch(e){setError(e.message)}finally{setLoading(false)}},[auth.token]);
+  const fitMeals=useCallback((action,date)=>api('/api/inventory',{token:auth.token,method:'POST',
+    body:JSON.stringify({fitMealsAction:action,date})}),[auth.token]);
+  const loadIngredients=useCallback(async date=>(await fitMeals('ingredients',date)).rows,[fitMeals]);
+  const loadSupplies=useCallback(async()=>(await fitMeals('supplies')).rows,[fitMeals]);
+  const importFitMeals=useCallback(async()=>{const result=await fitMeals('import');await load();return result.counts;},[fitMeals,load]);
   useEffect(()=>{load()},[load]);
   async function submit(path,body){try{await api(path,{token:auth.token,method:path.endsWith('/location')||path.endsWith('/details')?'PATCH':'POST',body:JSON.stringify(body)})}catch(err){if(err.code==='DUPLICATE_DEDUCTION'){setDialog(null);setToast(err.message);setTimeout(()=>setToast(''),5000);return}throw err}setDialog(null);await load();setToast('Inventory updated');setTimeout(()=>setToast(''),3000)}
   return <><Workspace auth={auth} items={items} page={page} setPage={setPage} onLogout={onLogout} onInvite={()=>setDialog({type:'invite'})} search={search} setSearch={setSearch}>
@@ -54,6 +76,8 @@ function Dashboard({auth,onLogout}){
      page==='inventory'?<InventoryView auth={auth} items={items} loading={loading} search={search} setSearch={setSearch} onEdit={item=>setDialog({type:'edit',item})} onManage={(item,mode)=>setDialog({type:'manage',item,mode})} onAdd={()=>setDialog({type:'add'})} onReceive={item=>setDialog({type:'receive',item})} onWithdraw={item=>setDialog({type:'withdraw',item})}/>:
      page==='supply'?<DailySupply token={auth.token} canAdd={supervisor} onPosted={load}/>:
      page==='purchase'?<DailySupply token={auth.token} kind="purchase" canAdd={supervisor} onPosted={load}/>:
+     page==='ingredients'?<IngredientRegister loadIngredients={loadIngredients} onImport={importFitMeals}/>:
+     page==='kitchenSupplies'?<KitchenSupplyRegister loadSupplies={loadSupplies}/>:
      page==='deduct'?<SupervisorDeduction token={auth.token} onDone={async()=>{await load();setPage('activity');}}/>:
      page==='activity'?<DailyActivity token={auth.token} role={auth.user.role} items={items} onChanged={load}/>:
      page==='alerts'?<StockAlerts token={auth.token} onManage={supervisor?(item,refresh)=>setDialog({type:'manage',item,refresh}):null}/>:

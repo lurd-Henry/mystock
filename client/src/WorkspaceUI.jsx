@@ -56,18 +56,20 @@ export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd
     ['overview', 'Overview', LayoutGrid], ['inventory', 'All inventory', Package],
     ['supply', 'Daily Supply', CalendarDays],
     ['purchase', 'Daily Purchase', ShoppingBag],
+    ...(supervisor ? [['ingredients','Ingredients',ClipboardList],['kitchenSupplies','Kitchen equipment & crockery',Package]] : []),
     ...(supervisor ? [['restock', 'Purchase schedule', ShoppingBag]] : []),
     ...(supervisor ? [['deduct','Deduct stock',ArrowDownLeft]] : []),
     ...(['inventory_supervisor','admin','chef'].includes(auth.user.role) ? [['activity','Daily Activity Log',ClipboardList]] : []),
     ...(['inventory_supervisor','admin'].includes(auth.user.role) ? [['alerts','Stock alerts',Bell]] : []),
     ['operations', 'Operations & IT', Wrench]
   ];
-  const titles = { overview:'Overview', inventory:'All inventory', supply:'Daily Supply', purchase:'Daily Purchase', restock:'Purchase schedule', operations:'Operations & IT',deduct:'Deduct stock',activity:'Daily Activity Log',alerts:'Stock alerts' };
+  const titles = { overview:'Overview', inventory:'All inventory', supply:'Daily Supply', purchase:'Daily Purchase', ingredients:'Ingredients', kitchenSupplies:'Kitchen equipment & crockery', restock:'Purchase schedule', operations:'Operations & IT',deduct:'Deduct stock',activity:'Daily Activity Log',alerts:'Stock alerts' };
   return <div className="shell workspace-shell">
     <aside className="sidebar workspace-sidebar"><Link to="/" className="brand-link"><Brand/></Link>
       <div className="workspace workspace-select"><span className="workspace-icon"><HomeIcon size={17}/></span><span><b>{auth.user.team_name || 'Restaurant'}</b><small>Restaurant workspace</small></span><ChevronDown size={15}/></div>
       <div className="side-label">WORKSPACE</div>
       <nav>{nav.map(([key, label, Icon]) => <button key={key} className={'nav ' + (page === key ? 'active' : '')} onClick={() => go(key)}><Icon size={18}/><span>{label}</span></button>)}
+        {auth.user.role==='chef'&&<Link className="nav" to="/kitchen"><ClipboardList size={18}/><span>Kitchen portal</span></Link>}
         {(supervisor || auth.user.role === 'admin') && <button className="nav" onClick={onInvite}><Users size={18}/><span>Team</span></button>}
       </nav>
       <div className="sidebar-space"/>

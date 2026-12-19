@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, ChartNoAxesColumn, ClipboardList, Clock3 } from 'lucide-react';
+import { CalendarDays, ChartNoAxesColumn, ClipboardList, Clock3, Wheat } from 'lucide-react';
+import { KitchenIngredients } from './FitMealsRegisters.jsx';
 import './kitchen-portal.css';
 
 const zone='Africa/Lagos';
@@ -92,7 +93,7 @@ function WeeklyTable({days,start,end}) {
 
 // readDays(start,end) returns {today,days}; saveDay(id,values) persists and returns the updated row.
 // Supply these adapters from the application's existing data layer.
-export default function KitchenPortal({readDays,saveDay,onExit}) {
+export default function KitchenPortal({readDays,saveDay,ingredients=[],recordUsage,onExit}) {
   const [now,setNow]=useState(()=>new Date()),[selected,setSelected]=useState(()=>lagosDate(new Date()));
   const [mode,setMode]=useState('daily'),[week,setWeek]=useState(()=>monday(lagosDate(new Date())));
   const [days,setDays]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0);
@@ -119,7 +120,7 @@ export default function KitchenPortal({readDays,saveDay,onExit}) {
   return <main className="kitchen-portal">
     <header className="kp-header"><b>MyStock <span>Kitchen</span></b>{onExit&&<button onClick={onExit}>Exit</button>}</header>
     <div className="kp-content">
-      {mode==='daily'?<><section className="kp-intro"><small>KITCHEN USAGE</small>
+      {mode==='ingredients'?<KitchenIngredients ingredients={ingredients} recordUsage={recordUsage}/>:mode==='daily'?<><section className="kp-intro"><small>KITCHEN USAGE</small>
         <h1>{selected===today?'Today’s kitchen usage':'Daily kitchen usage'}</h1>
         <p>{label(selected,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</p>
         <p><Clock3 size={15}/> {now.toLocaleTimeString('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit'})} WAT</p></section>
@@ -132,12 +133,13 @@ export default function KitchenPortal({readDays,saveDay,onExit}) {
         <div className="kp-date"><button onClick={()=>setWeek(shift(week,-7))}>Previous week</button>
           <button disabled={week>=monday(today)} onClick={()=>setWeek(shift(week,7))}>Next week</button></div></section>}
       {error&&<p className="kp-notice" role="alert">{error}</p>}
-      {loading?<p>Loading usage…</p>:mode==='weekly'?<WeeklyTable days={days} start={start} end={end}/>:
+      {mode==='ingredients'?null:loading?<p>Loading usage…</p>:mode==='weekly'?<WeeklyTable days={days} start={start} end={end}/>:
         !days.length?<p className="kp-panel">No kitchen usage recorded for this date.</p>:
         days.map(row=><UsageRow key={row.id} row={row} editable={selected===today} save={save}/>)}
     </div>
     <nav className="kp-nav"><button className={mode==='daily'&&selected===today?'active':''} onClick={goToday}><CalendarDays size={20}/>Today</button>
       <button className={mode==='daily'&&selected!==today?'active':''} onClick={()=>setMode('daily')}><ClipboardList size={20}/>Daily</button>
-      <button className={mode==='weekly'?'active':''} onClick={()=>{setWeek(monday(today));setMode('weekly');}}><ChartNoAxesColumn size={20}/>Weekly</button></nav>
+      <button className={mode==='weekly'?'active':''} onClick={()=>{setWeek(monday(today));setMode('weekly');}}><ChartNoAxesColumn size={20}/>Weekly</button>
+      <button className={mode==='ingredients'?'active':''} onClick={()=>setMode('ingredients')}><Wheat size={20}/>Ingredients</button></nav>
   </main>;
 }
