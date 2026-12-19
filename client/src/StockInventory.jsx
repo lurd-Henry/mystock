@@ -7,8 +7,7 @@ const number = value => Number(value || 0).toLocaleString('en-NG', { maximumFrac
 const naira = value => '₦' + Number(value).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const quarterWeight = value => Number(value) > 0 ? Math.max(0.001, Math.round(Number(value) * 250) / 1000) : 0;
 
-export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdraw, onEdit }) {
-  const [search, setSearch] = useState('');
+export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdraw, onEdit, search, setSearch }) {
   const [category, setCategory] = useState('');
   const panel = useRef(null);
   const [fullscreen, setFullscreen] = useState(false);

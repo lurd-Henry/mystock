@@ -5,6 +5,7 @@ import App from './App.jsx';
 import './style.css';
 import './home.css';
 import './inventory.css';
+import './workspace-theme.css';
 
 class AppErrorBoundary extends React.Component {
   state = { failed: false };
