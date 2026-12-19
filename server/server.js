@@ -159,16 +159,18 @@ app.get("/api/inventory", authenticate, async (req, res) => {
 });
 
 app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (req, res) => {
-    const { specialId = "", itemName, description = "", category = "", storageLocation = "", unit = "", countUnit = "pieces", quantity = 0, countQuantity = 0, minimumStock = 0, minimumCountQuantity = 0, unitValue = 0, countUnitValue = 0, shopifyVariantId = "" } = req.body || {};
-    const qty = Number(quantity || 0), countQty = Number(countQuantity || 0), min = Number(minimumStock), minCount = Number(minimumCountQuantity), price = Number(unitValue), countPrice = Number(countUnitValue);
-    if (!itemName?.trim() || String(specialId).trim().length > 40 || !Number.isFinite(qty) || qty < 0 || !Number.isFinite(countQty) || !Number.isInteger(countQty) || countQty < 0 || (qty === 0 && countQty === 0) || (qty > 0 && !unit?.trim()) || (countQty > 0 && !countUnit?.trim()) || !Number.isFinite(min) || min < 0 || !Number.isFinite(minCount) || minCount < 0 || !Number.isFinite(price) || price < 0 || !Number.isFinite(countPrice) || countPrice < 0)
-        return res.status(400).json({ message: "Enter a name and at least one valid stock amount. Add a unit for each amount you enter." });
+    const { specialId = "", itemName, category = "", unit = "kg", countUnit = "pieces", quantity = 0, countQuantity = 0, unitValue = 0, countUnitValue = 0, shopifyVariantId = "" } = req.body || {};
+    const qty = Number(quantity || 0), countQty = Number(countQuantity || 0);
+    const min = qty > 0 ? Math.max(0.001, Math.round(qty * 250) / 1000) : 0, minCount = countQty / 4;
+    const price = Number(unitValue || 0), countPrice = Number(countUnitValue || 0);
+    if (!itemName?.trim() || String(specialId).trim().length > 40 || !Number.isFinite(qty) || qty < 0 || !Number.isFinite(countQty) || !Number.isInteger(countQty) || countQty < 0 || (qty > 0 && !unit?.trim()) || (countQty > 0 && !countUnit?.trim()) || !Number.isFinite(min) || min < 0 || !Number.isFinite(minCount) || minCount < 0 || !Number.isFinite(price) || price < 0 || !Number.isFinite(countPrice) || countPrice < 0)
+        return res.status(400).json({ message: "Enter a name and valid stock amounts. Add a unit for each amount you enter." });
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
         const resolvedSpecialId = String(specialId).trim() || `MS-${crypto.randomBytes(8).toString("hex").toUpperCase()}`;
-        const result = await client.query(`INSERT INTO inventory_items(team_id,special_id,item_name,description,category,storage_location,unit,count_unit,quantity,count_quantity,minimum_stock,minimum_count_quantity,unit_value,count_unit_value,shopify_variant_id,created_by)
-          VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,NULLIF($15,''),$16) RETURNING *`, [req.user.teamId, resolvedSpecialId, itemName.trim(), description.trim(), category.trim(), storageLocation.trim(), String(unit).trim(), String(countUnit).trim() || "pieces", qty, countQty, min, minCount, price, countPrice, String(shopifyVariantId).trim(), req.user.sub]);
+        const result = await client.query(`INSERT INTO inventory_items(team_id,special_id,item_name,category,unit,count_unit,quantity,count_quantity,minimum_stock,minimum_count_quantity,unit_value,count_unit_value,shopify_variant_id,created_by,initial_weight,initial_count)
+          VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,NULLIF($13,''),$14,NULLIF($7::numeric,0),NULLIF($8::numeric,0)) RETURNING *`, [req.user.teamId, resolvedSpecialId, itemName.trim(), category.trim(), String(unit).trim(), String(countUnit).trim() || "pieces", qty, countQty, min, minCount, price, countPrice, String(shopifyVariantId).trim(), req.user.sub]);
         if (qty > 0 || countQty > 0) await client.query(`INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,count_quantity,balance_before,balance_after,count_balance_before,count_balance_after,notes)
           VALUES($1,$2,'stock_received',$3,$4,0,$3,0,$4,'Opening stock')`, [result.rows[0].id, req.user.sub, qty, countQty]);
         await client.query("COMMIT"); res.status(201).json({ item: result.rows[0] });
@@ -184,6 +186,24 @@ app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (r
     finally { client.release(); }
 });
 
+app.patch("/api/inventory/:id/details", authenticate, allow("inventory_supervisor"), async (req, res) => {
+    const { itemName, category, price, priceBasis } = req.body || {};
+    const amount = price === "" || price == null ? 0 : Number(price);
+    if (typeof itemName !== "string" || !itemName.trim() || itemName.trim().length > 150 ||
+        typeof category !== "string" || !category.trim() || category.trim().length > 100 ||
+        !["weight", "count"].includes(priceBasis) || !Number.isFinite(amount) || amount < 0)
+        return res.status(400).json({ message: "Enter a valid name, category and optional price." });
+    try {
+        const { rows } = await pool.query(`UPDATE inventory_items SET item_name=$1,category=$2,
+          unit_value=CASE WHEN $3='weight' THEN $4 ELSE unit_value END,
+          count_unit_value=CASE WHEN $3='count' THEN $4 ELSE count_unit_value END,
+          updated_at=NOW() WHERE id=$5 AND team_id=$6 RETURNING *`,
+          [itemName.trim(), category.trim(), priceBasis, amount, req.params.id, req.user.teamId]);
+        if (!rows[0]) return res.status(404).json({ message: "Item not found." });
+        res.json({ item: rows[0] });
+    } catch (error) { console.error("Could not update inventory details:", error.code); res.status(500).json({ message: "Could not update item details." }); }
+});
+
 app.post("/api/inventory/:id/receive", authenticate, allow("inventory_supervisor"), async (req, res) => {
     const amount = Number(req.body?.amount || 0), countAmount = Number(req.body?.countAmount || 0);
     const requestedCountUnit = typeof req.body?.countUnit === "string" ? req.body.countUnit.trim() : "";
@@ -197,27 +217,16 @@ app.post("/api/inventory/:id/receive", authenticate, allow("inventory_supervisor
         const before = Number(rows[0].quantity), after = before + amount, countBefore = Number(rows[0].count_quantity), countAfter = countBefore + countAmount;
         if (countAmount > 0 && countBefore > 0 && requestedCountUnit !== rows[0].count_unit) { await client.query("ROLLBACK"); return res.status(409).json({ message: "Use up the existing count stock before changing its unit." }); }
         const nextCountUnit = countAmount > 0 ? requestedCountUnit : rows[0].count_unit;
-        const minimumStock = before === 0 && amount > 0 ? amount / 2 : Number(rows[0].minimum_stock || 0);
-        const minimumCount = countBefore === 0 && countAmount > 0 ? countAmount / 2 : Number(rows[0].minimum_count_quantity || 0);
-        await client.query("UPDATE inventory_items SET quantity=$2,count_quantity=$3,count_unit=$4,minimum_stock=$5,minimum_count_quantity=$6,updated_at=NOW() WHERE id=$1", [req.params.id, after, countAfter, nextCountUnit, minimumStock, minimumCount]);
+        const initialWeight = rows[0].initial_weight == null ? (amount > 0 ? amount : null) : Number(rows[0].initial_weight);
+        const unitChanged = nextCountUnit !== rows[0].count_unit;
+        const initialCount = unitChanged || rows[0].initial_count == null ? (countAmount > 0 ? countAmount : null) : Number(rows[0].initial_count);
+        const minimumStock = initialWeight == null ? 0 : Math.max(0.001, Math.round(initialWeight * 250) / 1000);
+        const minimumCount = (initialCount || 0) / 4;
+        await client.query("UPDATE inventory_items SET quantity=$2,count_quantity=$3,count_unit=$4,minimum_stock=$5,minimum_count_quantity=$6,initial_weight=$7,initial_count=$8,updated_at=NOW() WHERE id=$1", [req.params.id, after, countAfter, nextCountUnit, minimumStock, minimumCount, initialWeight, initialCount]);
         await client.query("INSERT INTO inventory_transactions(item_id,performed_by,transaction_type,quantity,count_quantity,balance_before,balance_after,count_balance_before,count_balance_after) VALUES($1,$2,'stock_received',$3,$4,$5,$6,$7,$8)", [req.params.id, req.user.sub, amount, countAmount, before, after, countBefore, countAfter]);
         await client.query("COMMIT"); res.json({ quantity: after, countQuantity: countAfter, minimumStock, minimumCountQuantity: minimumCount });
     } catch (error) { await client.query("ROLLBACK"); console.error(error); res.status(500).json({ message: "Could not receive stock." }); }
     finally { client.release(); }
-});
-
-app.patch("/api/inventory/:id/location", authenticate, allow("inventory_supervisor"), async (req, res) => {
-    const location = req.body?.storageLocation;
-    if (typeof location !== "string" || location.trim().length > 150)
-        return res.status(400).json({ message: "Enter a storage location under 150 characters." });
-    try {
-        const { rows } = await pool.query("UPDATE inventory_items SET storage_location=NULLIF($1,''),updated_at=NOW() WHERE id=$2 AND team_id=$3 RETURNING id,storage_location", [location.trim(), req.params.id, req.user.teamId]);
-        if (!rows[0]) return res.status(404).json({ message: "Item not found in this restaurant." });
-        res.json({ item: rows[0] });
-    } catch (error) {
-        console.error("Could not update item storage location:", { code: error.code, message: error.message });
-        res.status(500).json({ message: "Could not update storage location." });
-    }
 });
 
 app.post("/api/inventory/:id/withdraw", authenticate, allow("chef"), async (req, res) => {
@@ -247,7 +256,7 @@ app.get("/api/restock", authenticate, allow("inventory_supervisor"), async (req,
     const scheduledFor = String(req.query.date || "");
     if (!isRestockDay(scheduledFor)) return res.status(400).json({ message: "Choose a scheduled Monday or Thursday." });
     try {
-        const { rows } = await pool.query(`SELECT i.id,i.special_id,i.item_name,i.category,i.storage_location,i.unit,i.quantity,i.count_unit,i.count_quantity,i.minimum_stock,i.unit_value,i.count_unit_value,
+        const { rows } = await pool.query(`SELECT i.id,i.special_id,i.item_name,i.category,i.unit,i.quantity,i.count_unit,i.count_quantity,i.minimum_stock,i.minimum_count_quantity,i.unit_value,i.count_unit_value,
             ROUND(i.quantity*i.unit_value+i.count_quantity*i.count_unit_value,2) AS total_value,
             CASE WHEN i.quantity=0 AND i.count_quantity=0 THEN 'Out of Stock'
                  WHEN i.minimum_stock>0 AND i.quantity<=i.minimum_stock THEN 'Low on Stock'
