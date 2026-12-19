@@ -2,6 +2,12 @@
 
 Role-based restaurant stock tracking built with React, Express, PostgreSQL, Neon, Render, and Shopify order webhooks.
 
+## Daily Supply
+
+The Daily Supply sidebar page records deliveries separately from inventory balances. Staff can browse the calendar and add an item name with a count, weight in kg, or both. Dates and times use West Africa Time.
+
+Apply [migration 011](server/database/migrations/011_daily_supply.sql) in Neon after earlier migrations, then deploy the updated backend and frontend. The page requires no new environment variables.
+
 ## Simplified inventory
 
 The inventory screen shows item name, category, weight, count, price, low stock count and low stock weight. The first positive receipt for each measure sets its initial amount. Its low stock limit is one quarter of that amount, and subsequent receipts leave the limit unchanged. Changing the count unit after its stock reaches zero starts a new baseline for that unit. Weight limits are rounded to three decimal places, with a minimum of 0.001 for positive starting weight.
