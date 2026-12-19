@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 import { createOperationsRouter } from "./operations.js";
 import { createStaffPermissionsRouter } from "./staff-permissions.js";
 import { createInventoryWorkflows, lockInventoryName, inventoryEvent, convertStockUnits } from "./inventory-workflows.js";
+import { createDailySupplyRouter } from "./daily-supply.js";
 
 import pool from "./config/db.js";
 
@@ -47,6 +48,7 @@ function allow(...allowed) {
 
 app.use("/api/operations", createOperationsRouter({ pool, authenticate, allow }));
 app.use("/api/staff", createStaffPermissionsRouter({ pool, authenticate, allow }));
+app.use("/api/daily-supply", createDailySupplyRouter({ pool, authenticate }));
 
 function isUsageTracked(item) {
     const category = String(item.category || "").toLowerCase().replace(/[^a-z]/g, "");

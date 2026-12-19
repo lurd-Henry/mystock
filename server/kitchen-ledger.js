@@ -1,0 +1,126 @@
+import { randomUUID } from 'node:crypto';
+
+// Date-only arithmetic stays in UTC. PostgreSQL supplies the current Lagos date.
+export function nextDay(date) {
+  const d = new Date(date+'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate()+1);
+  return d.toISOString().slice(0,10);
+}
+
+export function closingBalance(day) {
+  return Number(day.opening_portions)+Number(day.prepared_portions)-Number(day.used_portions);
+}
+
+export function portionUpdate(day, total, used) {
+  if (!Number.isSafeInteger(total) || !Number.isSafeInteger(used) || total<Number(day.opening_portions) ||
+      used<0 || used>total || total>2147483647)
+    throw new Error('Portions must be whole numbers. Used cannot exceed available portions.');
+  return {prepared:total-Number(day.opening_portions),used,remaining:total-used};
+}
+
+// Callers supply the team and actor from their existing application context.
+// A team row lock serializes ledger creation and edits across API instances.
+async function withLedger(pool, teamId, work) {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const team = await db.query('SELECT id FROM teams WHERE id=$1 FOR UPDATE',[teamId]);
+    if (!team.rows.length) throw new Error('Team not found.');
+    const today = (await db.query("SELECT to_char(clock_timestamp() AT TIME ZONE 'Africa/Lagos','YYYY-MM-DD') AS today")).rows[0].today;
+    const result = await work(db,today);
+    await db.query('COMMIT');
+    return result;
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  } finally { db.release(); }
+}
+
+async function syncSources(db,teamId,today) {
+  await db.query(`INSERT INTO kitchen_usage_batches(team_id,item_id,transaction_id,item_name,weight,weight_unit,
+      item_count,count_unit,received_by,recorded_by,received_at,received_date)
+    SELECT i.team_id,i.id,t.id,i.item_name,t.quantity,COALESCE(t.weight_unit_snapshot,i.unit),
+      t.count_quantity,COALESCE(t.count_unit_snapshot,i.count_unit),
+      CASE WHEN t.transaction_type='stock_withdrawn' THEN t.performed_by ELSE t.received_by END,
+      t.performed_by,t.created_at,(t.created_at AT TIME ZONE 'Africa/Lagos')::date
+    FROM inventory_transactions t JOIN inventory_items i ON i.id=t.item_id
+    WHERE i.team_id=$1 AND t.transaction_type IN ('stock_withdrawn','supervisor_deduction')
+      AND (t.created_at AT TIME ZONE 'Africa/Lagos')::date <= $2::date
+      AND NOT EXISTS (SELECT 1 FROM inventory_transactions r WHERE r.reverses_transaction_id=t.id)
+    ON CONFLICT (transaction_id) DO NOTHING`,[teamId,today]);
+}
+
+async function materialize(db,teamId,through) {
+  const {rows:batches} = await db.query(`SELECT b.id,to_char(b.received_date,'YYYY-MM-DD') AS received_date,
+      d.id AS day_id,to_char(d.usage_date,'YYYY-MM-DD') AS usage_date,
+      d.opening_portions,d.prepared_portions,d.used_portions
+    FROM kitchen_usage_batches b LEFT JOIN LATERAL (
+      SELECT * FROM kitchen_usage_days WHERE batch_id=b.id AND usage_date<=$2::date ORDER BY usage_date DESC LIMIT 1
+    ) d ON TRUE WHERE b.team_id=$1 AND b.received_date<=$2::date`,[teamId,through]);
+  for (const batch of batches) {
+    let previous = batch.day_id, date = previous ? nextDay(batch.usage_date) : batch.received_date;
+    let opening = previous ? closingBalance(batch) : 0;
+    let preparedBefore = previous ? Number(batch.opening_portions)+Number(batch.prepared_portions)>0 : false;
+    const ids=[], dates=[], parents=[], openings=[];
+    while (date<=through) {
+      if (previous && opening===0 && preparedBefore) break;
+      const id=randomUUID();
+      ids.push(id);dates.push(date);parents.push(previous || null);openings.push(opening);
+      previous=id;date=nextDay(date);
+    }
+    if (ids.length) await db.query(`INSERT INTO kitchen_usage_days(id,batch_id,usage_date,previous_day_id,opening_portions)
+      SELECT id,$1,day,parent,opening FROM unnest($2::uuid[],$3::date[],$4::uuid[],$5::int[]) AS x(id,day,parent,opening)`,
+      [batch.id,ids,dates,parents,openings]);
+  }
+}
+
+const daySelect = `SELECT d.id,d.batch_id,to_char(d.usage_date,'YYYY-MM-DD') AS usage_date,d.previous_day_id,
+  d.opening_portions,d.prepared_portions,d.used_portions,d.version,
+  b.item_id,b.transaction_id,b.item_name,b.weight,b.weight_unit,b.item_count,b.count_unit,
+  b.received_by,b.recorded_by,b.received_at,to_char(b.received_date,'YYYY-MM-DD') AS received_date,
+  recipient.full_name AS received_name,recorder.full_name AS recorded_name
+  FROM kitchen_usage_days d JOIN kitchen_usage_batches b ON b.id=d.batch_id
+  LEFT JOIN users recipient ON recipient.id=b.received_by JOIN users recorder ON recorder.id=b.recorded_by`;
+
+export async function readKitchenDays(pool,teamId,start,end) {
+  return withLedger(pool,teamId,async(db,today)=>{
+    if (start>end || end>today) throw new Error('Choose a completed or current reporting period.');
+    await syncSources(db,teamId,today);
+    await materialize(db,teamId,end);
+    const {rows} = await db.query(daySelect+` WHERE b.team_id=$1 AND d.usage_date BETWEEN $2::date AND $3::date
+      ORDER BY d.usage_date,b.item_name,b.id`,[teamId,start,end]);
+    return {today,days:rows.map(d=>({...d,remaining:closingBalance(d),carried_forward:!!d.previous_day_id}))};
+  });
+}
+
+export async function updateKitchenDay(pool,teamId,actorId,dayId,{total,used,version}) {
+  return withLedger(pool,teamId,async(db,today)=>{
+    const day=(await db.query(daySelect+` WHERE b.team_id=$1 AND d.id=$2 FOR UPDATE OF d`,[teamId,dayId])).rows[0];
+    if (!day || day.usage_date!==today) throw new Error('Only today’s usage can be edited.');
+    if (version!==day.version) throw new Error('This entry changed. Reload it before saving.');
+    const change=portionUpdate(day,total,used);
+    await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used)
+      VALUES($1,$2,$3,$4,$5,$6)`,[day.id,actorId,day.prepared_portions,change.prepared,day.used_portions,change.used]);
+    await db.query(`UPDATE kitchen_usage_days SET prepared_portions=$2,used_portions=$3,version=version+1,updated_at=NOW()
+      WHERE id=$1`,[day.id,change.prepared,change.used]);
+    return {...day,prepared_portions:change.prepared,used_portions:change.used,remaining:change.remaining,version:day.version+1};
+  });
+}
+
+// Opening balances are never treated as prepared or received quantities.
+export function summarizeKitchenWeek(days,start,end) {
+  const batches=new Map();
+  for (const day of [...days].sort((a,b)=>a.usage_date.localeCompare(b.usage_date))) {
+    if (day.usage_date<start || day.usage_date>end) continue;
+    const batch=batches.get(day.batch_id) || {batch_id:day.batch_id,item_id:day.item_id,item_name:day.item_name,
+      weight:day.weight,weight_unit:day.weight_unit,item_count:day.item_count,count_unit:day.count_unit,
+      received_date:day.received_date,prepared:0,used:0,remaining:0,carried_forward:false,days:[]};
+    batch.prepared+=Number(day.prepared_portions);
+    batch.used+=Number(day.used_portions);
+    batch.remaining=closingBalance(day);
+    batch.carried_forward ||= !!day.previous_day_id && day.usage_date===start;
+    batch.days.push(day);
+    batches.set(day.batch_id,batch);
+  }
+  return [...batches.values()].map(b=>({...b,received_in_week:b.received_date>=start && b.received_date<=end}));
+}
