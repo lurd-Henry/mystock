@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { randomUUID } from 'node:crypto';
+import { postDailyStock, parsePurchasePrice, PostingError, registers } from './daily-stock-posting.js';
 
 export const supplyUnits = ['pieces','pack','crate','carton','bag','bottle','basket','box','tray','other'];
 
@@ -22,16 +24,17 @@ export function parseSupply(input = {}) {
   return { name, count, unit, weight };
 }
 
-export function createDailySupplyRouter({pool, authenticate}) {
+export function createDailyRegisterRouter({pool, authenticate},kind) {
+  const reg=registers[kind];
   const router = Router();
   router.use(authenticate);
   router.get('/calendar', async (req,res) => {
     const month = String(req.query.month || '');
     if (!validSupplyDate(month+'-01')) return res.status(400).json({message:'Choose a valid month.'});
     try {
-      const {rows} = await pool.query(`SELECT to_char(supply_date,'YYYY-MM-DD') AS date,COUNT(*)::int AS count
-        FROM daily_supplies WHERE team_id=$1 AND supply_date >= $2::date AND supply_date < $2::date + INTERVAL '1 month'
-        GROUP BY supply_date ORDER BY supply_date`,[req.user.teamId,month+'-01']);
+      const {rows} = await pool.query(`SELECT to_char(${reg.date},'YYYY-MM-DD') AS date,COUNT(*)::int AS count
+        FROM ${reg.table} WHERE team_id=$1 AND ${reg.date} >= $2::date AND ${reg.date} < $2::date + INTERVAL '1 month'
+        GROUP BY ${reg.date} ORDER BY ${reg.date}`,[req.user.teamId,month+'-01']);
       res.json({days:rows});
     } catch { res.status(500).json({message:'Could not load the supply calendar.'}); }
   });
@@ -39,22 +42,37 @@ export function createDailySupplyRouter({pool, authenticate}) {
     const date = String(req.query.date || '');
     if (!validSupplyDate(date)) return res.status(400).json({message:'Choose a valid supply date.'});
     try {
-      const {rows} = await pool.query(`SELECT s.id,s.item_name,s.item_count,s.count_unit,s.weight_kg,s.supplied_at,
-        to_char(s.supply_date,'YYYY-MM-DD') AS supply_date,u.full_name AS recorded_by_name
-        FROM daily_supplies s JOIN users u ON u.id=s.recorded_by
-        WHERE s.team_id=$1 AND s.supply_date=$2::date ORDER BY s.supplied_at DESC,s.id`,[req.user.teamId,date]);
+      const {rows} = await pool.query(`SELECT s.*,s.${reg.time} AS supplied_at,
+        to_char(s.${reg.date},'YYYY-MM-DD') AS entry_date,u.full_name AS recorded_by_name
+        FROM ${reg.table} s JOIN users u ON u.id=s.recorded_by
+        WHERE s.team_id=$1 AND s.${reg.date}=$2::date ORDER BY s.${reg.time} DESC,s.id`,[req.user.teamId,date]);
       res.json({entries:rows});
     } catch { res.status(500).json({message:'Could not load daily supplies.'}); }
   });
-  router.post('/', async (req,res) => {
-    const value = parseSupply(req.body || {});
-    if (value.error) return res.status(400).json({message:value.error});
-    try {
-      const {rows} = await pool.query(`INSERT INTO daily_supplies(team_id,item_name,item_count,count_unit,weight_kg,recorded_by)
-        VALUES($1,$2,$3,$4,$5,$6) RETURNING id,item_name,item_count,count_unit,weight_kg,supplied_at,
-        to_char(supply_date,'YYYY-MM-DD') AS supply_date`,[req.user.teamId,value.name,value.count,value.unit,value.weight,req.user.sub]);
-      res.status(201).json({entry:rows[0]});
-    } catch { res.status(500).json({message:'Could not save the supply entry.'}); }
-  });
   return router;
 }
+
+export async function saveDailyRegister(pool,kind,req,res) {
+    if(!Object.hasOwn(registers,kind))return res.status(400).json({message:'Unknown daily register.'});
+    const value = parseSupply(req.body || {});
+    if (value.error) return res.status(400).json({message:value.error});
+    if ((value.count||0)>=1e9) return res.status(400).json({message:'Count exceeds the supported inventory quantity.'});
+    const body=req.body || {}, requestId=body.requestId || randomUUID();
+    if (typeof requestId!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId))
+      return res.status(400).json({message:'Invalid entry reference.'});
+    const category=typeof body.category==='string'?body.category.trim():'';
+    const storageLocation=typeof body.storageLocation==='string'?body.storageLocation.trim():'';
+    if(category.length>100||storageLocation.length>150)return res.status(400).json({message:'Category or storage location is too long.'});
+    const pricing=kind==='purchase'?parsePurchasePrice(body,value):null;
+    if(pricing?.error)return res.status(400).json({message:pricing.error});
+    try {
+      const entry=await postDailyStock(pool,req.user,kind,value,requestId,{category,storageLocation},pricing);
+      res.status(201).json({entry});
+    } catch (error) {
+      if(error instanceof PostingError)return res.status(error.status).json({message:error.message});
+      res.status(500).json({message:'Could not save the '+kind+' entry.'});
+    }
+}
+
+export const createDailySupplyRouter = deps => createDailyRegisterRouter(deps,'supply');
+export const createDailyPurchaseRouter = deps => createDailyRegisterRouter(deps,'purchase');

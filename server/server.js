@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { createOperationsRouter } from "./operations.js";
 import { createStaffPermissionsRouter } from "./staff-permissions.js";
 import { createInventoryWorkflows, lockInventoryName, inventoryEvent, convertStockUnits } from "./inventory-workflows.js";
-import { createDailySupplyRouter } from "./daily-supply.js";
+import { createDailySupplyRouter, createDailyPurchaseRouter, saveDailyRegister } from "./daily-supply.js";
 
 import pool from "./config/db.js";
 
@@ -49,6 +49,7 @@ function allow(...allowed) {
 app.use("/api/operations", createOperationsRouter({ pool, authenticate, allow }));
 app.use("/api/staff", createStaffPermissionsRouter({ pool, authenticate, allow }));
 app.use("/api/daily-supply", createDailySupplyRouter({ pool, authenticate }));
+app.use("/api/daily-purchase", createDailyPurchaseRouter({ pool, authenticate }));
 
 function isUsageTracked(item) {
     const category = String(item.category || "").toLowerCase().replace(/[^a-z]/g, "");
@@ -168,6 +169,7 @@ app.get("/api/inventory", authenticate, async (req, res) => {
 });
 
 app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (req, res) => {
+    if (req.body?.dailyRegister !== undefined) return saveDailyRegister(pool,req.body.dailyRegister,req,res);
     const { specialId = "", itemName, category = "", storageLocation = "", unit = "kg", countUnit = "pieces", quantity = 0, countQuantity = 0, unitValue = 0, countUnitValue = 0, shopifyVariantId = "" } = req.body || {};
     const qty = Number(quantity || 0), countQty = Number(countQuantity || 0);
     const min = qty > 0 ? Math.max(0.001, Math.round(qty * 250) / 1000) : 0, minCount = countQty / 4;
