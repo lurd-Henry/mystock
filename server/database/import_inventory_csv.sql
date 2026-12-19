@@ -164,7 +164,7 @@ BEGIN
         (135, 'Paper Tape', 'Stationary')
     )
     INSERT INTO inventory_items (
-        team_id, special_id, item_name, category, storage_location,
+        team_id, special_id, item_name, category,
         unit, quantity, minimum_stock, unit_value, created_by
     )
     SELECT
@@ -172,7 +172,6 @@ BEGIN
         'CSV-' || lpad(source_no::TEXT, 4, '0'),
         item_name,
         category,
-        NULL,
         'kg',
         0,
         0,

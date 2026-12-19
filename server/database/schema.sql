@@ -45,11 +45,7 @@ CREATE TABLE inventory_items (
 
     item_name VARCHAR(150) NOT NULL,
 
-    description TEXT,
-
     category VARCHAR(100),
-
-    storage_location VARCHAR(150),
 
     unit VARCHAR(30),
 
@@ -62,6 +58,9 @@ CREATE TABLE inventory_items (
 
     count_quantity NUMERIC(12,3) NOT NULL DEFAULT 0
         CHECK (count_quantity >= 0 AND count_quantity = TRUNC(count_quantity)),
+
+    initial_weight NUMERIC(12,3),
+    initial_count NUMERIC(12,3),
 
     minimum_count_quantity NUMERIC(12,3) NOT NULL DEFAULT 0
         CHECK (minimum_count_quantity >= 0),

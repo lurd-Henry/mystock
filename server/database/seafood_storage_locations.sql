@@ -20,3 +20,5 @@ SET storage_location = CASE
 WHERE team_id = 'REPLACE_WITH_YOUR_TEAM_UUID'::uuid
   AND category ILIKE '%seafood%'
 RETURNING special_id, item_name, storage_location;
+-- Historical script for databases before migration 009. Storage locations
+-- are archived by that migration and are no longer part of the live register.
