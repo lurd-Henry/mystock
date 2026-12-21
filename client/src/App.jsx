@@ -9,7 +9,7 @@ import Home from './PublicHome.jsx';
 import { SmartAdd, SupervisorDeduction, DailyActivity, StockManagement, StockAlerts } from './InventoryWorkflows.jsx';
 import DailySupply from './DailySupply.jsx';
 import KitchenPortal from './KitchenPortal.jsx';
-import { IngredientRegister, KitchenSupplyRegister } from './FitMealsRegisters.jsx';
+import { ManagedIngredients, ManagedSupplies, BadStockRegister } from './IngredientOperations.jsx';
 
 const roleNames = { admin: 'Administrator', inventory_supervisor: 'Supervisor', chef: 'Chef', hostess: 'Hostess' };
 const isUsageTracked = item => !['stationery','stationary','cutlery','cutleries','tissue','tissues','cleaningmaterial','cleaningmaterials'].includes(String(item.category||'').toLowerCase().replace(/[^a-z]/g,''));
@@ -24,17 +24,21 @@ export default function App() {
 
 function KitchenPage({token}) {
   const nav=useNavigate();
-  const [ingredients,setIngredients]=useState([]);
+  const [ingredients,setIngredients]=useState([]),[pending,setPending]=useState([]);
   const readDays=useCallback(async(start,end)=>{
     const data=await api('/api/inventory/activity?view=kitchen&start='+start+'&end='+end,{token});
     setIngredients(data.ingredients||[]);
+    setPending(data.pendingSpoilage||[]);
     return data;
   },[token]);
   const saveDay=useCallback((id,values)=>api('/api/inventory/'+id+'/withdraw',{token,method:'POST',
     body:JSON.stringify({kitchenAction:'updateDay',values})}),[token]);
   const recordUsage=useCallback((id,values)=>api('/api/inventory/'+id+'/withdraw',{token,method:'POST',
     body:JSON.stringify({kitchenAction:'ingredientUsage',values})}),[token]);
-  return <KitchenPortal readDays={readDays} saveDay={saveDay} ingredients={ingredients} recordUsage={recordUsage} onExit={()=>nav('/inventory')}/>;
+  const processSpoilage=useCallback(id=>api('/api/inventory/'+id+'/withdraw',{token,method:'POST',
+    body:JSON.stringify({kitchenAction:'processSpoilage'})}),[token]);
+  return <KitchenPortal readDays={readDays} saveDay={saveDay} ingredients={ingredients} pending={pending}
+    recordUsage={recordUsage} processSpoilage={processSpoilage} onExit={()=>nav('/inventory')}/>;
 }
 
 function Login({onLogin,showSetup}){
@@ -64,10 +68,12 @@ function Dashboard({auth,onLogout}){
   const [items,setItems]=useState([]),[loading,setLoading]=useState(true),[dialog,setDialog]=useState(null),[toast,setToast]=useState(''),[error,setError]=useState(''),[page,setPage]=useState('overview'),[search,setSearch]=useState('');
   const supervisor=auth.user.role==='inventory_supervisor',admin=auth.user.role==='admin';
   const load=useCallback(async()=>{try{setItems((await api('/api/inventory',{token:auth.token})).items)}catch(e){setError(e.message)}finally{setLoading(false)}},[auth.token]);
-  const fitMeals=useCallback((action,date)=>api('/api/inventory',{token:auth.token,method:'POST',
-    body:JSON.stringify({fitMealsAction:action,date})}),[auth.token]);
+  const fitMeals=useCallback((action,date,extra={})=>api('/api/inventory',{token:auth.token,method:'POST',
+    body:JSON.stringify({fitMealsAction:action,date,...extra})}),[auth.token]);
+  const manage=useCallback((action,extra)=>fitMeals(action,undefined,extra),[fitMeals]);
   const loadIngredients=useCallback(async date=>(await fitMeals('ingredients',date)).rows,[fitMeals]);
   const loadSupplies=useCallback(async()=>(await fitMeals('supplies')).rows,[fitMeals]);
+  const loadBadStock=useCallback(async()=>(await fitMeals('badStockList')).rows,[fitMeals]);
   const importFitMeals=useCallback(async()=>{const result=await fitMeals('import');await load();return result.counts;},[fitMeals,load]);
   useEffect(()=>{load()},[load]);
   async function submit(path,body){try{await api(path,{token:auth.token,method:path.endsWith('/location')||path.endsWith('/details')?'PATCH':'POST',body:JSON.stringify(body)})}catch(err){if(err.code==='DUPLICATE_DEDUCTION'){setDialog(null);setToast(err.message);setTimeout(()=>setToast(''),5000);return}throw err}setDialog(null);await load();setToast('Inventory updated');setTimeout(()=>setToast(''),3000)}
@@ -76,8 +82,9 @@ function Dashboard({auth,onLogout}){
      page==='inventory'?<InventoryView auth={auth} items={items} loading={loading} search={search} setSearch={setSearch} onEdit={item=>setDialog({type:'edit',item})} onManage={(item,mode)=>setDialog({type:'manage',item,mode})} onAdd={()=>setDialog({type:'add'})} onReceive={item=>setDialog({type:'receive',item})} onWithdraw={item=>setDialog({type:'withdraw',item})}/>:
      page==='supply'?<DailySupply token={auth.token} canAdd={supervisor} onPosted={load}/>:
      page==='purchase'?<DailySupply token={auth.token} kind="purchase" canAdd={supervisor} onPosted={load}/>:
-     page==='ingredients'?<IngredientRegister loadIngredients={loadIngredients} onImport={importFitMeals}/>:
-     page==='kitchenSupplies'?<KitchenSupplyRegister loadSupplies={loadSupplies}/>:
+     page==='ingredients'?<ManagedIngredients loadIngredients={loadIngredients} manage={manage} onImport={importFitMeals}/>:
+     page==='kitchenSupplies'?<ManagedSupplies loadSupplies={loadSupplies} manage={manage}/>:
+     page==='badStock'?<BadStockRegister loadIngredients={loadIngredients} manage={manage} loadBadStock={loadBadStock}/>:
      page==='deduct'?<SupervisorDeduction token={auth.token} onDone={async()=>{await load();setPage('activity');}}/>:
      page==='activity'?<DailyActivity token={auth.token} role={auth.user.role} items={items} onChanged={load}/>:
      page==='alerts'?<StockAlerts token={auth.token} onManage={supervisor?(item,refresh)=>setDialog({type:'manage',item,refresh}):null}/>:

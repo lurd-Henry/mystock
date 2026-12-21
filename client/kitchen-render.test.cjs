@@ -23,8 +23,8 @@ test('kitchen portal renders its mobile navigation',()=>{
 });
 
 test('kitchen ingredient form renders catalogue names',()=>{
-  const {KitchenIngredients}=loadComponent('src/FitMealsRegisters.jsx');
-  const html=renderToStaticMarkup(React.createElement(KitchenIngredients,{ingredients:[{id:'rice',name:'Rice',source_unit:'5kg'}],recordUsage:async()=>{}}));
+  const {KitchenStock}=loadComponent('src/IngredientOperations.jsx');
+  const html=renderToStaticMarkup(React.createElement(KitchenStock,{ingredients:[{id:'rice',name:'Rice',stock_quantity:5,stock_unit:'kg'}],recordUsage:async()=>{}}));
   assert.ok(html.includes('Rice'));
-  assert.ok(html.includes('Record usage'));
+  assert.ok(html.includes('Deduct ingredient'));
 });

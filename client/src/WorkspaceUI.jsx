@@ -82,14 +82,14 @@ export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd
     ['overview', 'Overview', LayoutGrid], ['inventory', 'All inventory', Package],
     ['supply', 'Daily Supply', CalendarDays],
     ['purchase', 'Daily Purchase', ShoppingBag],
-    ...(supervisor ? [['ingredients','Ingredients',ClipboardList],['kitchenSupplies','Kitchen equipment & crockery',Package]] : []),
+    ...(supervisor ? [['ingredients','Ingredients',ClipboardList],['kitchenSupplies','Kitchen equipment & crockery',Package],['badStock','Bad / Spoilt Stocks',TriangleAlert]] : []),
     ...(supervisor ? [['restock', 'Purchase schedule', ShoppingBag]] : []),
     ...(supervisor ? [['deduct','Deduct stock',ArrowDownLeft]] : []),
     ...(['inventory_supervisor','admin','chef'].includes(auth.user.role) ? [['activity','Daily Activity Log',ClipboardList]] : []),
     ...(['inventory_supervisor','admin'].includes(auth.user.role) ? [['alerts','Stock alerts',Bell]] : []),
     ['operations', 'Operations & IT', Wrench]
   ];
-  const titles = { overview:'Overview', inventory:'All inventory', supply:'Daily Supply', purchase:'Daily Purchase', ingredients:'Ingredients', kitchenSupplies:'Kitchen equipment & crockery', restock:'Purchase schedule', operations:'Operations & IT',deduct:'Deduct stock',activity:'Daily Activity Log',alerts:'Stock alerts' };
+  const titles = { overview:'Overview', inventory:'All inventory', supply:'Daily Supply', purchase:'Daily Purchase', ingredients:'Ingredients', kitchenSupplies:'Kitchen equipment & crockery', badStock:'Bad / Spoilt Stocks', restock:'Purchase schedule', operations:'Operations & IT',deduct:'Deduct stock',activity:'Daily Activity Log',alerts:'Stock alerts' };
   return <div className="shell workspace-shell">
     {sidebarOpen&&<button className="sidebar-backdrop" aria-label="Close navigation" tabIndex={-1} onClick={()=>setSidebarOpen(false)}/>}
     <aside ref={sidebarRef} id="workspace-sidebar" className={'sidebar workspace-sidebar'+(sidebarOpen?' is-open':'')}

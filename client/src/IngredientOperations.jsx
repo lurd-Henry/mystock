@@ -1,0 +1,173 @@
+import { useEffect, useRef, useState } from 'react';
+import { Plus, X } from 'lucide-react';
+import './fitmeals-registers.css';
+
+const units=['kg','g','litres','ml','pieces','pack','crate','carton','bag','bottle','box','tray','set','pair'];
+const today=()=>{
+  const p=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Lagos',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+  const get=k=>p.find(x=>x.type===k)?.value;return get('year')+'-'+get('month')+'-'+get('day');
+};
+const amount=n=>Number(n).toLocaleString('en-NG',{maximumFractionDigits:3});
+function Unit({value,onChange,disabled=false}) {
+  return <select value={value} disabled={disabled} onChange={e=>onChange(e.target.value)}>{units.map(u=><option key={u}>{u}</option>)}</select>;
+}
+function Dialog({title,onClose,children}) {
+  return <div className="scrim" onMouseDown={e=>e.target===e.currentTarget&&onClose()}><section className="dialog workflow-dialog" role="dialog" aria-modal="true" aria-label={title}>
+    <div className="dialog-top"><h2>{title}</h2><button className="close" aria-label="Close" onClick={onClose}><X size={18}/></button></div>{children}
+  </section></div>;
+}
+function useRows(loader,revision) {
+  const [rows,setRows]=useState([]),[loading,setLoading]=useState(true),[error,setError]=useState('');
+  useEffect(()=>{
+    let active=true;
+    const load=()=>loader().then(data=>{if(active){setRows(data);setError('');}})
+      .catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});
+    setLoading(true);load();const timer=setInterval(load,15000);
+    return()=>{active=false;clearInterval(timer);};
+  },[loader,revision]);
+  return {rows,loading,error};
+}
+function Feedback({error,message}) {
+  return <>{error&&<p className="error" role="alert">{error}</p>}{message&&<p role="status">{message}</p>}</>;
+}
+export function ManagedIngredients({loadIngredients,manage,onImport}) {
+  const [date,setDate]=useState(today),[revision,setRevision]=useState(0),[search,setSearch]=useState('');
+  const [dialog,setDialog]=useState(null),[name,setName]=useState(''),[quantity,setQuantity]=useState(''),[unit,setUnit]=useState('kg');
+  const [reason,setReason]=useState(''),[message,setMessage]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [rows,setRows]=useState([]),[loading,setLoading]=useState(true);
+  useEffect(()=>{
+    let active=true;setLoading(true);
+    const load=()=>loadIngredients(date).then(data=>{if(active){setRows(data);setError('');}})
+      .catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});
+    load();const timer=setInterval(load,15000);return()=>{active=false;clearInterval(timer);};
+  },[date,revision,loadIngredients]);
+  function open(type,row=null){setDialog({type,row});setName(row?.name||'');setQuantity('');setUnit(row?.stock_unit||'kg');setReason('');setError('');setMessage('');}
+  async function submit(e){
+    e.preventDefault();setBusy(true);setError('');
+    try{
+      if(dialog.type==='archive')await manage('ingredientArchive',{id:dialog.row.id,reason});
+      else await manage('ingredientAdd',{values:{name,quantity,unit,ingredientId:dialog.row?.id}});
+      setMessage(dialog.type==='archive'?'Ingredient removed from active inventory.':'Opening stock saved.');
+      setDialog(null);setRevision(v=>v+1);
+    }catch(err){setError(err.message);}finally{setBusy(false);}
+  }
+  async function importData(){
+    if(!window.confirm('Import the FitMeals lists? Existing stock will be preserved.'))return;
+    setBusy(true);setError('');
+    try{const c=await onImport();setMessage('Imported lists: '+c.ingredients+' ingredients, '+c.supplies+' supplies, '+c.inventory+' linked inventory rows.');setRevision(v=>v+1);}
+    catch(e){setError(e.message);}finally{setBusy(false);}
+  }
+  const filtered=rows.filter(r=>r.name.toLowerCase().includes(search.toLowerCase()));
+  return <section className="fm-register content"><div className="page-title"><div><div className="kicker">SUPERVISOR REGISTER</div><h1>Ingredients</h1>
+    <p>Available stock refreshes automatically as chefs record usage.</p></div><button className="primary" onClick={()=>open('add')}><Plus size={16}/> Add ingredient</button></div>
+    <div className="fm-filters"><label>Usage date<input type="date" max={today()} value={date} onChange={e=>e.target.value&&setDate(e.target.value)}/></label>
+      <label>Search<input value={search} onChange={e=>setSearch(e.target.value)}/></label>
+      <button className="secondary" disabled={busy} onClick={importData}>Import FitMeals CSV lists</button></div>
+    <Feedback error={!dialog?error:''} message={message}/>
+    {loading&&!rows.length?<p>Loading ingredients…</p>:<div className="fm-table-wrap"><table><thead><tr><th>Ingredient</th><th>Available</th><th>Used on date</th><th>Actions</th></tr></thead>
+      <tbody>{filtered.map(r=><tr key={r.id}><td><b>{r.name}</b></td><td>{r.stock_unit?amount(r.stock_quantity)+' '+r.stock_unit:'Opening stock needed'}</td>
+        <td>{r.used_measures?.map(c=>amount(c.quantity)+' '+c.unit).join(' / ')||'—'}</td>
+        <td><div className="row-actions">{!r.stock_unit&&<button onClick={()=>open('opening',r)}>Set opening stock</button>}
+          <button onClick={()=>open('archive',r)}>Remove</button></div></td></tr>)}</tbody></table>{!filtered.length&&<p>No ingredients found.</p>}</div>}
+    {dialog&&<Dialog title={dialog.type==='archive'?'Remove ingredient':dialog.type==='opening'?'Set opening stock':'Add ingredient'} onClose={()=>setDialog(null)}>
+      <form className="stack" onSubmit={submit}>{dialog.type==='archive'?<><p>Remove {dialog.row.name} from active inventory? Its history will remain.</p>
+        <label>Reason (optional)<input maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)}/></label></>:
+        <><label>Ingredient name<input required maxLength={150} readOnly={!!dialog.row} value={name} onChange={e=>setName(e.target.value)}/></label>
+          <label>Opening quantity<input required type="number" min="0" step="0.001" value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
+          <label>Unit<Unit value={unit} onChange={setUnit}/></label></>}
+        <Feedback error={error}/><div className="dialog-actions"><button type="button" className="secondary" onClick={()=>setDialog(null)}>Cancel</button>
+          <button className="primary" disabled={busy}>{busy?'Saving…':dialog.type==='archive'?'Confirm removal':'Save'}</button></div></form></Dialog>}
+  </section>;
+}
+export function ManagedSupplies({loadSupplies,manage}) {
+  const [revision,setRevision]=useState(0),[search,setSearch]=useState(''),[dialog,setDialog]=useState(null);
+  const [quantity,setQuantity]=useState(''),[unit,setUnit]=useState('pieces'),[reason,setReason]=useState('');
+  const [error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
+  const {rows,loading,error:loadError}=useRows(loadSupplies,revision);
+  function open(type,row){setDialog({type,row});setQuantity(row.available_quantity==null?'':String(row.available_quantity));setUnit(row.stock_unit||'pieces');setReason('');setError('');setMessage('');}
+  async function submit(e){
+    e.preventDefault();setBusy(true);setError('');
+    try{await manage('supplyAdjust',{id:dialog.row.id,values:{quantity,unit,reason,archive:dialog.type==='archive'}});
+      setMessage(dialog.type==='archive'?'Supply removed.':'Supply quantity updated.');setDialog(null);setRevision(v=>v+1);}
+    catch(e){setError(e.message);}finally{setBusy(false);}
+  }
+  const filtered=rows.filter(r=>(r.name+' '+(r.brand||'')).toLowerCase().includes(search.toLowerCase()));
+  return <section className="fm-register content"><div className="page-title"><div><div className="kicker">SUPERVISOR REGISTER</div><h1>Kitchen supplies</h1>
+    <p>Adjust physical quantities or remove retired equipment and crockery.</p></div></div>
+    <div className="fm-filters"><label>Search<input value={search} onChange={e=>setSearch(e.target.value)}/></label></div>
+    <Feedback error={loadError||(!dialog?error:'')} message={message}/>
+    {loading&&!rows.length?<p>Loading supplies…</p>:<div className="fm-table-wrap"><table><thead><tr><th>Item</th><th>Brand</th><th>Available</th><th>Actions</th></tr></thead>
+      <tbody>{filtered.map(r=><tr key={r.id}><td><b>{r.name}</b></td><td>{r.brand||'—'}</td><td>{r.stock_unit?amount(r.available_quantity)+' '+r.stock_unit:r.quantity_description||'Set quantity'}</td>
+        <td><div className="row-actions"><button onClick={()=>open('edit',r)}>Edit</button><button onClick={()=>open('archive',r)}>Delete</button></div></td></tr>)}</tbody></table>{!filtered.length&&<p>No supplies found.</p>}</div>}
+    {dialog&&<Dialog title={dialog.type==='archive'?'Delete supply':'Edit supply quantity'} onClose={()=>setDialog(null)}>
+      <form className="stack" onSubmit={submit}><p>{dialog.row.name}</p>
+        {dialog.type==='archive'?<p>Remove this supply from the active register? Adjustment history will remain.</p>:<>
+          <label>Available quantity<input type="number" required min="0" step="0.001" value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
+          <label>Unit<Unit value={unit} disabled={!!dialog.row.stock_unit} onChange={setUnit}/></label></>}
+        <label>Reason (optional)<input maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+        <Feedback error={error}/><div className="dialog-actions"><button type="button" className="secondary" onClick={()=>setDialog(null)}>Cancel</button>
+          <button className="primary" disabled={busy}>{busy?'Saving…':dialog.type==='archive'?'Confirm delete':'Save quantity'}</button></div></form></Dialog>}
+  </section>;
+}
+export function BadStockRegister({loadIngredients,manage,loadBadStock}) {
+  const [revision,setRevision]=useState(0),[open,setOpen]=useState(false),[type,setType]=useState('ingredient'),[id,setId]=useState('');
+  const [name,setName]=useState(''),[quantity,setQuantity]=useState(''),[unit,setUnit]=useState('kg'),[reason,setReason]=useState('');
+  const [error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
+  const [ingredients,setIngredients]=useState([]),requestId=useRef('');
+  const {rows,loading,error:loadError}=useRows(loadBadStock,revision);
+  useEffect(()=>{let active=true;loadIngredients(today()).then(r=>{if(active)setIngredients(r);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[loadIngredients,revision]);
+  const selected=ingredients.find(i=>i.id===id);
+  function start(){setType('ingredient');setId('');setName('');setQuantity('');setUnit('kg');setReason('');setError('');setMessage('');requestId.current=crypto.randomUUID();setOpen(true);}
+  async function submit(e){
+    e.preventDefault();setBusy(true);setError('');
+    try{await manage('badStockAdd',{values:{ingredientId:type==='ingredient'?id:null,name:type==='other'?name:null,
+      quantity,unit:type==='ingredient'?selected?.stock_unit:unit,reason,requestId:requestId.current}});
+      setOpen(false);setMessage(type==='ingredient'?'Spoilage recorded for chef processing.':'Spoilage recorded.');setRevision(v=>v+1);
+    }catch(e){setError(e.message);}finally{setBusy(false);}
+  }
+  return <section className="fm-register content"><div className="page-title"><div><div className="kicker">STOCK MONITORING</div><h1>Bad / Spoilt Stocks</h1>
+    <p>Ingredient spoilage stays pending until the chef processes its deduction.</p></div><button className="primary" onClick={start}><Plus size={16}/> Record spoilage</button></div>
+    <Feedback error={loadError||(!open?error:'')} message={message}/>
+    {loading&&!rows.length?<p>Loading records…</p>:<div className="fm-table-wrap"><table><thead><tr><th>Item</th><th>Quantity</th><th>Reason</th><th>Status</th><th>Recorded</th></tr></thead>
+      <tbody>{rows.map(r=><tr key={r.id}><td><b>{r.item_name}</b></td><td>{amount(r.quantity)} {r.unit}</td><td>{r.reason||'—'}</td>
+        <td>{r.status}</td><td>{new Date(r.recorded_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'})} WAT</td></tr>)}</tbody></table>{!rows.length&&<p>No spoilage recorded.</p>}</div>}
+    {open&&<Dialog title="Record spoilage" onClose={()=>setOpen(false)}><form className="stack" onSubmit={submit}>
+      <label>Item type<select value={type} onChange={e=>{setType(e.target.value);setId('');setQuantity('');}}><option value="ingredient">Ingredient</option><option value="other">Other item</option></select></label>
+      {type==='ingredient'?<label>Ingredient<select required value={id} onChange={e=>setId(e.target.value)}><option value="">Select ingredient</option>
+        {ingredients.filter(i=>i.stock_unit).map(i=><option key={i.id} value={i.id}>{i.name} · {amount(i.stock_quantity)} {i.stock_unit}</option>)}</select></label>:
+        <label>Item name<input required maxLength={150} value={name} onChange={e=>setName(e.target.value)}/></label>}
+      <label>Quantity {type==='ingredient'&&selected?.stock_unit?'('+selected.stock_unit+')':''}<input required type="number" min="0.001" step="0.001"
+        max={type==='ingredient'&&selected?selected.stock_quantity:undefined} value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
+      {type==='other'&&<label>Unit<Unit value={unit} onChange={setUnit}/></label>}
+      <label>Reason (optional)<input maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+      {type==='other'&&<small>This records the spoilage only. Adjust physical supplies separately.</small>}
+      <Feedback error={error}/><button className="primary" disabled={busy||(type==='ingredient'&&!selected)}>{busy?'Saving…':'Save spoilage'}</button>
+    </form></Dialog>}
+  </section>;
+}
+export function KitchenStock({ingredients,pending=[],recordUsage,processSpoilage,onChanged}) {
+  const [id,setId]=useState(''),[quantity,setQuantity]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
+  const request=useRef('');
+  const selected=ingredients.find(i=>i.id===id);
+  async function submit(e){
+    e.preventDefault();setBusy(true);setMessage('');
+    if(!request.current)request.current=crypto.randomUUID();
+    try{await recordUsage(id,{quantity,unit:selected.stock_unit,requestId:request.current});request.current='';setQuantity('');setMessage('Ingredient deducted.');await onChanged();}
+    catch(e){setMessage(e.message);}finally{setBusy(false);}
+  }
+  async function process(id){
+    setBusy(true);setMessage('');
+    try{await processSpoilage(id);setMessage('Spoilage deducted.');await onChanged();}
+    catch(e){setMessage(e.message);}finally{setBusy(false);}
+  }
+  return <section className="fm-register"><h2>Kitchen ingredients</h2><p>Deduct available ingredients directly.</p>
+    <form className="fm-form" onSubmit={submit}><label>Ingredient<select required value={id} onChange={e=>{setId(e.target.value);request.current='';}}>
+      <option value="">Select ingredient</option>{ingredients.filter(i=>i.stock_unit).map(i=><option key={i.id} value={i.id}>{i.name} · {amount(i.stock_quantity)} {i.stock_unit}</option>)}</select></label>
+      <label>Quantity {selected?'('+selected.stock_unit+')':''}<input required type="number" min="0.001" step="0.001" max={selected?.stock_quantity} value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
+      <button className="primary" disabled={busy||!selected}>Deduct ingredient</button></form>
+    <Feedback message={message}/>
+    <h3>Pending spoilage</h3>{!pending.length?<p>No pending spoilage.</p>:pending.map(r=><article className="kp-panel" key={r.id}>
+      <b>{r.item_name}</b><p>{amount(r.quantity)} {r.unit} · {r.reason||'No reason supplied'}</p>
+      <button className="primary" disabled={busy} onClick={()=>process(r.id)}>Confirm spoilage deduction</button></article>)}
+  </section>;
+}

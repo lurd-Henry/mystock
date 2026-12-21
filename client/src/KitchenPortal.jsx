@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, ChartNoAxesColumn, ClipboardList, Clock3, Wheat } from 'lucide-react';
-import { KitchenIngredients } from './FitMealsRegisters.jsx';
+import { KitchenStock } from './IngredientOperations.jsx';
 import './kitchen-portal.css';
 
 const zone='Africa/Lagos';
@@ -93,7 +93,7 @@ function WeeklyTable({days,start,end}) {
 
 // readDays(start,end) returns {today,days}; saveDay(id,values) persists and returns the updated row.
 // Supply these adapters from the application's existing data layer.
-export default function KitchenPortal({readDays,saveDay,ingredients=[],recordUsage,onExit}) {
+export default function KitchenPortal({readDays,saveDay,ingredients=[],pending=[],recordUsage,processSpoilage,onExit}) {
   const [now,setNow]=useState(()=>new Date()),[selected,setSelected]=useState(()=>lagosDate(new Date()));
   const [mode,setMode]=useState('daily'),[week,setWeek]=useState(()=>monday(lagosDate(new Date())));
   const [days,setDays]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0);
@@ -112,6 +112,12 @@ export default function KitchenPortal({readDays,saveDay,ingredients=[],recordUsa
       .finally(()=>{if(active)setLoading(false);});
     return()=>{active=false;};
   },[readDays,start,end,revision]);
+  useEffect(()=>{
+    let active=true;
+    const timer=setInterval(()=>readDays(start,end).then(data=>{if(active)setDays(data.days||[]);}).catch(()=>{}),15000);
+    return()=>{active=false;clearInterval(timer);};
+  },[readDays,start,end]);
+  async function refresh(){const data=await readDays(start,end);setDays(data.days||[]);}
   async function save(id,values) {
     const result=await saveDay(id,values);
     setDays(rows=>rows.map(r=>r.id===id?{...r,...result}:r));
@@ -120,7 +126,7 @@ export default function KitchenPortal({readDays,saveDay,ingredients=[],recordUsa
   return <main className="kitchen-portal">
     <header className="kp-header"><b>MyStock <span>Kitchen</span></b>{onExit&&<button onClick={onExit}>Exit</button>}</header>
     <div className="kp-content">
-      {mode==='ingredients'?<KitchenIngredients ingredients={ingredients} recordUsage={recordUsage}/>:mode==='daily'?<><section className="kp-intro"><small>KITCHEN USAGE</small>
+      {mode==='ingredients'?<KitchenStock ingredients={ingredients} pending={pending} recordUsage={recordUsage} processSpoilage={processSpoilage} onChanged={refresh}/>:mode==='daily'?<><section className="kp-intro"><small>KITCHEN USAGE</small>
         <h1>{selected===today?'Today’s kitchen usage':'Daily kitchen usage'}</h1>
         <p>{label(selected,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</p>
         <p><Clock3 size={15}/> {now.toLocaleTimeString('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit'})} WAT</p></section>
