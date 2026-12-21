@@ -162,7 +162,7 @@ app.get("/api/inventory", authenticate, async (req, res) => {
               WHERE t.item_id=inventory_items.id AND t.transaction_type='stock_withdrawn'
                 AND (t.created_at AT TIME ZONE 'Africa/Lagos')::date=(NOW() AT TIME ZONE 'Africa/Lagos')::date),0) AS used_count_today
           FROM inventory_items
-          WHERE inventory_items.team_id=$1
+          WHERE inventory_items.team_id=$1 AND inventory_items.archived_at IS NULL
           ORDER BY lower(COALESCE(inventory_items.category,'Uncategorized')), lower(inventory_items.item_name)`, [req.user.teamId]);
         res.json({ items: rows });
     } catch (error) {
@@ -224,6 +224,17 @@ app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (r
     finally { client.release(); }
 });
 
+app.delete("/api/inventory/:id", authenticate, allow("inventory_supervisor"), async (req,res)=>{
+    const client=await pool.connect();
+    try {
+        await client.query("BEGIN");
+        const item=(await client.query("UPDATE inventory_items SET archived_at=NOW(),updated_at=NOW() WHERE id=$1 AND team_id=$2 AND archived_at IS NULL RETURNING id",[req.params.id,req.user.teamId])).rows[0];
+        if(!item){await client.query("ROLLBACK");return res.status(404).json({message:"Active item not found."});}
+        await client.query("COMMIT");res.json({ok:true});
+    }catch{await client.query("ROLLBACK");res.status(500).json({message:"Could not delete item."});}
+    finally{client.release();}
+});
+
 app.patch("/api/inventory/:id/details", authenticate, allow("inventory_supervisor"), async (req, res) => {
     const { itemName, category, price, priceBasis, storageLocation } = req.body || {};
     const amount = price === "" || price == null ? 0 : Number(price);
@@ -269,7 +280,7 @@ app.post("/api/inventory/:id/receive", authenticate, allow("inventory_supervisor
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
-        const { rows } = await client.query("SELECT * FROM inventory_items WHERE id=$1 AND team_id=$2 FOR UPDATE", [req.params.id, req.user.teamId]);
+        const { rows } = await client.query("SELECT * FROM inventory_items WHERE id=$1 AND team_id=$2 AND archived_at IS NULL FOR UPDATE", [req.params.id, req.user.teamId]);
         if (!rows[0]) { await client.query("ROLLBACK"); return res.status(404).json({ message: "Item not found." }); }
         const requestId = req.body?.requestId || null;
         if (requestId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {await client.query("ROLLBACK");return res.status(400).json({message:"Invalid receipt reference."});}
@@ -310,7 +321,7 @@ app.post("/api/inventory/:id/withdraw", authenticate, allow("chef"), async (req,
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
-        const { rows } = await client.query("SELECT * FROM inventory_items WHERE id=$1 AND team_id=$2 FOR UPDATE", [req.params.id, req.user.teamId]);
+        const { rows } = await client.query("SELECT * FROM inventory_items WHERE id=$1 AND team_id=$2 AND archived_at IS NULL FOR UPDATE", [req.params.id, req.user.teamId]);
         if (!rows[0]) { await client.query("ROLLBACK"); return res.status(404).json({ message: "Item not found." }); }
         if (!isUsageTracked(rows[0])) { await client.query("ROLLBACK"); return res.status(403).json({ message: "Usage tracking is turned off for stationery, cutlery, tissues, and cleaning materials." }); }
         if (rows[0].physically_unavailable) {await client.query("ROLLBACK");return res.status(409).json({message:"This item is physically unavailable. Ask a supervisor to reconcile stock."});}
@@ -341,7 +352,7 @@ app.get("/api/restock", authenticate, allow("inventory_supervisor"), async (req,
             r.status AS review_status,r.planned_quantity,r.notes,r.reviewed_at
           FROM inventory_items i LEFT JOIN restock_schedule_entries r
             ON r.item_id=i.id AND r.team_id=i.team_id AND r.scheduled_for=$2
-          WHERE i.team_id=$1 ORDER BY CASE WHEN i.quantity=0 AND i.count_quantity=0 THEN 0 WHEN (i.minimum_stock>0 AND i.quantity<=i.minimum_stock) OR (i.minimum_count_quantity>0 AND i.count_quantity<=i.minimum_count_quantity) THEN 1 ELSE 2 END, lower(i.item_name)`, [req.user.teamId, scheduledFor]);
+          WHERE i.team_id=$1 AND i.archived_at IS NULL ORDER BY CASE WHEN i.quantity=0 AND i.count_quantity=0 THEN 0 WHEN (i.minimum_stock>0 AND i.quantity<=i.minimum_stock) OR (i.minimum_count_quantity>0 AND i.count_quantity<=i.minimum_count_quantity) THEN 1 ELSE 2 END, lower(i.item_name)`, [req.user.teamId, scheduledFor]);
         res.json({ scheduledFor, items: rows });
     } catch (error) { console.error("Could not load restock schedule:", error); res.status(500).json({ message: "Could not load the restock schedule." }); }
 });
@@ -436,7 +447,7 @@ app.post("/api/webhooks/shopify/orders-paid", async (req, res) => {
         if (!claimed.rowCount) { await client.query("COMMIT"); return res.status(200).send("Already processed"); }
         for (const line of order.line_items || []) {
             if (!line.variant_id || !Number(line.quantity)) continue;
-            const found = await client.query("SELECT id,team_id,quantity,unit,count_quantity,count_unit FROM inventory_items WHERE shopify_variant_id=$1 FOR UPDATE", [String(line.variant_id)]);
+            const found = await client.query("SELECT id,team_id,quantity,unit,count_quantity,count_unit FROM inventory_items WHERE shopify_variant_id=$1 AND archived_at IS NULL FOR UPDATE", [String(line.variant_id)]);
             if (!found.rows[0]) continue;
             const item = found.rows[0], used = Number(line.quantity), before = Number(item.quantity);
             if (used > before) throw new Error(`Insufficient stock for linked variant ${line.variant_id}`);

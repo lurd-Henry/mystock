@@ -36,7 +36,7 @@ export async function lockInventoryName(client, team, name, excluding = null) {
   const normalized = normalizeName(name);
   await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [team + ":" + normalized]);
   const { rows } = await client.query(`SELECT id,special_id,item_name,category,unit,quantity,count_unit,count_quantity
-    FROM inventory_items WHERE team_id=$1 AND lower(regexp_replace(trim(item_name),'[[:space:]]+',' ','g'))=$2
+    FROM inventory_items WHERE team_id=$1 AND archived_at IS NULL AND lower(regexp_replace(trim(item_name),'[[:space:]]+',' ','g'))=$2
     AND ($3::uuid IS NULL OR id<>$3) ORDER BY created_at LIMIT 1`, [team,normalized,excluding]);
   return rows[0];
 }
@@ -91,7 +91,7 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
     if (q.length < 2) return res.json({items:[]});
     try {
       const {rows} = await pool.query(`SELECT id,special_id,item_name,category,unit,quantity,count_unit,count_quantity
-        FROM inventory_items WHERE team_id=$1 AND position($2 in lower(item_name))>0
+        FROM inventory_items WHERE team_id=$1 AND archived_at IS NULL AND position($2 in lower(item_name))>0
         ORDER BY CASE WHEN lower(trim(item_name))=$2 THEN 0 WHEN position($2 in lower(trim(item_name)))=1 THEN 1 ELSE 2 END,
         length(item_name),lower(item_name) LIMIT 8`,[req.user.teamId,q]);
       res.json({items:rows});
@@ -108,7 +108,7 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
       const [current,history]=await Promise.all([
         pool.query(`SELECT id,item_name,category,quantity,unit,count_quantity,count_unit,minimum_stock,minimum_count_quantity,
           physically_unavailable,essential_item,inventory_alert_level(i) AS level FROM inventory_items i
-          WHERE team_id=$1 AND inventory_alert_level(i)<>'resolved' ORDER BY
+          WHERE team_id=$1 AND archived_at IS NULL AND inventory_alert_level(i)<>'resolved' ORDER BY
           CASE inventory_alert_level(i) WHEN 'out' THEN 0 WHEN 'critical' THEN 1 ELSE 2 END,lower(item_name)`,[req.user.teamId]),
         pool.query(`SELECT a.*,i.item_name FROM inventory_stock_alerts a JOIN inventory_items i ON i.id=a.item_id
           WHERE a.team_id=$1 ORDER BY a.created_at DESC LIMIT 100`,[req.user.teamId])
@@ -152,7 +152,7 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
   router.get("/:id", authenticate, allow("inventory_supervisor"), async (req,res) => {
     if (!validId(req.params.id)) return res.status(400).json({message:"Invalid item."});
     try {
-      const {rows}=await pool.query("SELECT * FROM inventory_items WHERE id=$1 AND team_id=$2",[req.params.id,req.user.teamId]);
+      const {rows}=await pool.query("SELECT * FROM inventory_items WHERE id=$1 AND team_id=$2 AND archived_at IS NULL",[req.params.id,req.user.teamId]);
       if (!rows[0]) return res.status(404).json({message:"Item not found."});
       res.json({item:rows[0]});
     } catch {res.status(500).json({message:"Could not load item."});}

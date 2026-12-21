@@ -36,8 +36,15 @@ export async function addIngredient(pool,team,actor,{name,quantity,unit,ingredie
       return {id:row.id};
     }
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[team+':ingredient:'+title.toLowerCase()]);
-    const duplicate=(await db.query('SELECT id FROM ingredient_catalog WHERE team_id=$1 AND lower(trim(name))=lower($2) AND archived_at IS NULL',[team,title])).rows[0];
-    if(duplicate)throw new Error('An active ingredient with this name already exists. Set its opening stock if needed.');
+    const duplicate=(await db.query('SELECT * FROM ingredient_catalog WHERE team_id=$1 AND lower(trim(name))=lower($2) AND archived_at IS NULL FOR UPDATE',[team,title])).rows[0];
+    if(duplicate){
+      if(duplicate.stock_unit&&duplicate.stock_unit!==measure.unit)throw new Error('Use the existing ingredient unit: '+duplicate.stock_unit+'.');
+      const before=Number(duplicate.stock_quantity), after=Math.round((before+measure.quantity)*1000)/1000;
+      if(after>=1e9)throw new Error('The resulting stock quantity is too large.');
+      await db.query('UPDATE ingredient_catalog SET stock_quantity=$2,stock_unit=$3 WHERE id=$1',[duplicate.id,after,measure.unit]);
+      await movement(db,duplicate.id,duplicate.stock_unit?'restock':'opening',before,after,measure.unit,actor,'Stock added to existing ingredient');
+      return {id:duplicate.id,merged:true};
+    }
     const row=(await db.query(`INSERT INTO ingredient_catalog(team_id,source_key,name,stock_quantity,stock_unit)
       VALUES($1,$2,$3,$4,$5) RETURNING id`,[team,'manual:'+randomUUID(),title,measure.quantity,measure.unit])).rows[0];
     await movement(db,row.id,'opening',0,measure.quantity,measure.unit,actor,'Opening stock');

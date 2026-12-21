@@ -44,7 +44,7 @@ async function syncSources(db,teamId,today) {
       CASE WHEN t.transaction_type='stock_withdrawn' THEN t.performed_by ELSE t.received_by END,
       t.performed_by,t.created_at,(t.created_at AT TIME ZONE 'Africa/Lagos')::date
     FROM inventory_transactions t JOIN inventory_items i ON i.id=t.item_id
-    WHERE i.team_id=$1 AND t.transaction_type IN ('stock_withdrawn','supervisor_deduction')
+    WHERE i.team_id=$1 AND i.archived_at IS NULL AND t.transaction_type IN ('stock_withdrawn','supervisor_deduction')
       AND (t.created_at AT TIME ZONE 'Africa/Lagos')::date <= $2::date
       AND NOT EXISTS (SELECT 1 FROM inventory_transactions r WHERE r.reverses_transaction_id=t.id)
     ON CONFLICT (transaction_id) DO NOTHING`,[teamId,today]);
@@ -88,6 +88,7 @@ export async function readKitchenDays(pool,teamId,start,end) {
     await syncSources(db,teamId,today);
     await materialize(db,teamId,end);
     const {rows} = await db.query(daySelect+` WHERE b.team_id=$1 AND d.usage_date BETWEEN $2::date AND $3::date
+      AND EXISTS (SELECT 1 FROM inventory_items i WHERE i.id=b.item_id AND i.archived_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM ingredient_catalog i WHERE i.team_id=b.team_id
         AND lower(trim(i.name))=lower(trim(b.item_name)))
       ORDER BY d.usage_date,b.item_name,b.id`,[teamId,start,end]);
