@@ -123,15 +123,17 @@ export async function readIngredientDays(pool,team,start,end) {
       ) u ON TRUE
       WHERE i.team_id=$1 AND i.archived_at IS NULL AND i.stock_unit IS NOT NULL
     )
-    SELECT ingredient_id,item_name,unit,to_char(day,'YYYY-MM-DD') AS usage_date,
-      remaining,used,remaining+used AS portion
-    FROM balances WHERE remaining>0 OR used>0 ORDER BY day,lower(item_name),ingredient_id`,[team,start,end]);
+    SELECT b.ingredient_id,item_name,unit,to_char(day,'YYYY-MM-DD') AS usage_date,
+      remaining,used,LEAST(COALESCE(p.portion,remaining+used),remaining+used) AS portion
+    FROM balances b LEFT JOIN ingredient_daily_portions p ON p.ingredient_id=b.ingredient_id AND p.usage_date=b.day
+    WHERE remaining>0 OR used>0 ORDER BY day,lower(item_name),b.ingredient_id`,[team,start,end]);
   return rows;
 }
 
 // The daily total is cumulative. Only the increase creates a stock movement.
 export async function setIngredientDailyUsage(pool,team,actor,id,input={}) {
   const used=stockMeasure(input.used,input.unit,true).quantity;
+  const requestedPortion=input.portion==null?null:stockMeasure(input.portion,input.unit,true).quantity;
   if(!input.requestId)throw new Error('An entry reference is required.');
   return transaction(pool,async db=>{
     const row=await ingredient(db,team,id);
@@ -148,6 +150,13 @@ export async function setIngredientDailyUsage(pool,team,actor,id,input={}) {
     const delta=Math.round((used-current)*1000)/1000;
     if(delta<0)throw new Error('Recorded usage cannot be reduced here.');
     if(delta>Number(row.stock_quantity))throw new Error('Usage exceeds available ingredient stock.');
+    if(requestedPortion!==null){
+      const available=Math.round((Number(row.stock_quantity)+current)*1000)/1000;
+      if(requestedPortion<used||requestedPortion>available)throw new Error('Portion must cover usage and fit available stock.');
+      await db.query(`INSERT INTO ingredient_daily_portions(ingredient_id,usage_date,portion,updated_by)
+        VALUES($1,$2,$3,$4) ON CONFLICT(ingredient_id,usage_date) DO UPDATE
+        SET portion=EXCLUDED.portion,updated_by=EXCLUDED.updated_by,updated_at=NOW()`,[id,today,requestedPortion,actor]);
+    }
     if(delta>0)await deduct(db,team,actor,id,{quantity:delta,unit:row.stock_unit},input.requestId,null,today);
     return {ok:true};
   });

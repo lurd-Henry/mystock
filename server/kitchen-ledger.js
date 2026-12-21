@@ -12,9 +12,10 @@ export function closingBalance(day) {
 }
 
 export function portionUpdate(day, total, used) {
-  if (!Number.isSafeInteger(total) || !Number.isSafeInteger(used) || total<Number(day.opening_portions) ||
-      used<0 || used>total || total>2147483647)
-    throw new Error('Portions must be whole numbers. Used cannot exceed available portions.');
+  const measured=n=>Number.isFinite(n)&&Math.abs(n*1000-Math.round(n*1000))<0.0001;
+  if (!measured(total) || !measured(used) || total<Number(day.opening_portions) ||
+      used<0 || used>total || total>=1e9)
+    throw new Error('Used cannot exceed available portions. Use up to three decimal places.');
   return {prepared:total-Number(day.opening_portions),used,remaining:total-used};
 }
 
@@ -51,7 +52,7 @@ async function syncSources(db,teamId,today) {
 }
 
 async function materialize(db,teamId,through) {
-  const {rows:batches} = await db.query(`SELECT b.id,to_char(b.received_date,'YYYY-MM-DD') AS received_date,
+    const {rows:batches} = await db.query(`SELECT b.id,b.weight,b.item_count,to_char(b.received_date,'YYYY-MM-DD') AS received_date,
       d.id AS day_id,to_char(d.usage_date,'YYYY-MM-DD') AS usage_date,
       d.opening_portions,d.prepared_portions,d.used_portions
     FROM kitchen_usage_batches b LEFT JOIN LATERAL (
@@ -61,16 +62,19 @@ async function materialize(db,teamId,through) {
     let previous = batch.day_id, date = previous ? nextDay(batch.usage_date) : batch.received_date;
     let opening = previous ? closingBalance(batch) : 0;
     let preparedBefore = previous ? Number(batch.opening_portions)+Number(batch.prepared_portions)>0 : false;
-    const ids=[], dates=[], parents=[], openings=[];
+    const ids=[], dates=[], parents=[], openings=[], prepared=[];
+    const received=Number(batch.weight)>0?Number(batch.weight):Number(batch.item_count||0);
     while (date<=through) {
       if (previous && opening===0 && preparedBefore) break;
       const id=randomUUID();
-      ids.push(id);dates.push(date);parents.push(previous || null);openings.push(opening);
+      const first=!previous;
+      ids.push(id);dates.push(date);parents.push(previous || null);openings.push(opening);prepared.push(first?received:0);
+      if(first){opening=received;preparedBefore=received>0;}
       previous=id;date=nextDay(date);
     }
-    if (ids.length) await db.query(`INSERT INTO kitchen_usage_days(id,batch_id,usage_date,previous_day_id,opening_portions)
-      SELECT id,$1,day,parent,opening FROM unnest($2::uuid[],$3::date[],$4::uuid[],$5::int[]) AS x(id,day,parent,opening)`,
-      [batch.id,ids,dates,parents,openings]);
+    if (ids.length) await db.query(`INSERT INTO kitchen_usage_days(id,batch_id,usage_date,previous_day_id,opening_portions,prepared_portions)
+      SELECT id,$1,day,parent,opening,prepared FROM unnest($2::uuid[],$3::date[],$4::uuid[],$5::numeric[],$6::numeric[]) AS x(id,day,parent,opening,prepared)`,
+      [batch.id,ids,dates,parents,openings,prepared]);
   }
 }
 
@@ -89,8 +93,6 @@ export async function readKitchenDays(pool,teamId,start,end) {
     await materialize(db,teamId,end);
     const {rows} = await db.query(daySelect+` WHERE b.team_id=$1 AND d.usage_date BETWEEN $2::date AND $3::date
       AND EXISTS (SELECT 1 FROM inventory_items i WHERE i.id=b.item_id AND i.archived_at IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM ingredient_catalog i WHERE i.team_id=b.team_id
-        AND lower(trim(i.name))=lower(trim(b.item_name)))
       ORDER BY d.usage_date,b.item_name,b.id`,[teamId,start,end]);
     return {today,days:rows.map(d=>({...d,remaining:closingBalance(d),carried_forward:!!d.previous_day_id}))};
   });
