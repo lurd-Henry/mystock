@@ -48,8 +48,11 @@ export function ManagedIngredients({loadIngredients,manage,onImport}) {
       if(dialog.type==='archive')await manage('ingredientArchive',{id:dialog.row.id,reason});
       else if(dialog.type==='restock')await manage('ingredientRestock',{id:dialog.row.id,
         values:{quantity,unit,expectedQuantity:Number(dialog.row.stock_quantity)}});
-      else await manage('ingredientAdd',{values:{name,quantity,unit,ingredientId:dialog.row?.id}});
-      setMessage(dialog.type==='archive'?'Ingredient removed from active inventory.':dialog.type==='restock'?'Stock added.':'Opening stock saved.');
+      else {
+        const result=await manage('ingredientAdd',{values:{name,quantity,unit,ingredientId:dialog.row?.id}});
+        setMessage(result.merged?'Stock added to existing ingredient.':'Opening stock saved.');
+      }
+      if(dialog.type==='archive'||dialog.type==='restock')setMessage(dialog.type==='archive'?'Ingredient removed from active inventory.':'Stock added.');
       setDialog(null);setRevision(v=>v+1);
     }catch(err){setError(err.message);}finally{setBusy(false);}
   }

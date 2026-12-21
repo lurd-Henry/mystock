@@ -83,6 +83,16 @@ export function SmartAdd({token,onClose,onSubmit}) {
     finally{if(seq===selectSequence.current)setBusy(false);}
   }
   function clear() {selectSequence.current++;setSelected(null);setName('');setMatch(null);setError('');setBusy(false);setForm(f=>({...f,weight:'',count:'',category:''}));requestId.current=crypto.randomUUID();}
+  async function mergeMatch() {
+    if(!match)return;
+    const weight=Number(form.weight||0),count=Number(form.count||0);
+    if(!weight&&!count){setError('Enter weight or count to add.');return;}
+    if(weight&&match.unit&&form.unit!==match.unit){setError('Use the existing weight unit: '+match.unit);return;}
+    setBusy(true);setError('');
+    try{await onSubmit('/api/inventory/'+match.id+'/receive',{amount:weight,countAmount:count,
+      countUnit:match.count_unit||form.countUnit,requestId:requestId.current});}
+    catch(err){setError(err.message);}finally{setBusy(false);}
+  }
   async function submit(e) {
     e.preventDefault();setError('');setMatch(null);setBusy(true);
     const weight=Number(form.weight||0),count=Number(form.count||0);
@@ -113,7 +123,7 @@ export function SmartAdd({token,onClose,onSubmit}) {
       {!selected&&<><label>Price in naira <small>Optional</small><input type="number" min="0" step="0.01" value={form.price} onChange={e=>update('price',e.target.value)}/></label>
         {Number(form.weight)>0&&Number(form.count)>0&&<label>Price per<select value={form.basis} onChange={e=>update('basis',e.target.value)}><option value="weight">Weight unit</option><option value="count">Count unit</option></select></label>}</>}
       {error&&<div className="error">{error}</div>}
-      {match&&<button type="button" className="secondary" onClick={()=>select(match)}>Select {match.item_name}</button>}
+      {match&&<button type="button" className="secondary" disabled={busy} onClick={mergeMatch}>Add entered stock to {match.item_name}</button>}
       <div className="dialog-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button>
         <button className="primary" disabled={busy}>{busy?'Saving…':selected?'Add stock':'Create item'}</button></div>
     </form>

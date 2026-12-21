@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Boxes, Maximize2, Minimize2, Plus, Search, X } from 'lucide-react';
 import './stock-inventory.css';
+import api from './api.js';
 
 const countUnits = ['pieces', 'crate', 'bag', 'carton', 'pack', 'bottle', 'basket'];
 const number = value => Number(value || 0).toLocaleString('en-NG', { maximumFractionDigits: 3 });
 const naira = value => '₦' + Number(value).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const quarterWeight = value => Number(value) > 0 ? Math.max(0.001, Math.round(Number(value) * 250) / 1000) : 0;
 
-export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdraw, onEdit, onManage, search, setSearch }) {
+export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdraw, onEdit, onManage, onDelete, search, setSearch }) {
   const [category, setCategory] = useState('');
   const panel = useRef(null);
   const [fullscreen, setFullscreen] = useState(false);
@@ -25,6 +26,12 @@ export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdr
   const categories = useMemo(() => [...new Set(items.map(x => x.category).filter(Boolean))].sort(), [items]);
   const filtered = items.filter(x => (!category || x.category === category) && x.item_name.toLowerCase().includes(search.toLowerCase()));
   const supervisor = auth.user.role === 'inventory_supervisor';
+  async function deleteItem(item) {
+    if(!window.confirm('Delete '+item.item_name+' from active inventory? Its history will be kept.'))return;
+    try{await api('/api/inventory/'+item.id,{token:auth.token,method:'DELETE'});window.location.reload();}
+    catch(error){window.alert(error.message);}
+  }
+  onDelete=onDelete||deleteItem;
   const chef = auth.user.role === 'chef';
   const low = items.filter(x => x.stock_status === 'Low on Stock').length;
   const out = items.filter(x => x.stock_status === 'Out of Stock').length;
@@ -34,14 +41,14 @@ export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdr
     <section className="inventory" ref={panel}>
       <div className="inventory-head"><div><h2>Inventory items</h2><p>Low stock limits are one quarter of the first amount added.</p></div><button className="fullscreen-button" onClick={toggleFullscreen}>{fullscreen ? <Minimize2 size={15}/> : <Maximize2 size={15}/>} {fullscreen ? 'Exit full screen' : 'Full screen'}</button></div>
       <div className="toolbar"><div className="search"><Search size={16}/><input placeholder="Search item name" value={search} onChange={e => setSearch(e.target.value)}/></div><label className="category-filter">Category<select value={category} onChange={e => setCategory(e.target.value)}><option value="">All categories</option>{categories.map(c => <option key={c}>{c}</option>)}</select></label></div>
-      <div className="table-scroll"><table className="stock-simple-table"><thead><tr><th>ITEM NAME</th><th>CATEGORY</th><th>STORAGE LOCATION</th><th>WEIGHT</th><th>COUNT</th><th>PRICE</th><th>LOW STOCK COUNT</th><th>LOW STOCK WEIGHT</th><th>STATUS</th><th>ACTIONS</th></tr></thead>
+      <div className="table-scroll"><table className="stock-simple-table"><thead><tr><th>ITEM NAME</th><th>CATEGORY</th><th>STORAGE LOCATION</th><th>WEIGHT</th><th>COUNT</th><th>PRICE</th><th>LOW STOCK COUNT</th><th>LOW STOCK WEIGHT</th><th>STATUS</th><th>ACTIONS</th>{supervisor&&<th>DELETE</th>}</tr></thead>
         <tbody>{loading ? <tr><td colSpan="10" className="empty">Loading inventory…</td></tr> : !filtered.length ? <tr><td colSpan="10" className="empty"><Boxes size={20}/> No items found.</td></tr> : filtered.map(x => <tr key={x.id}>
           <td><b>{x.item_name}</b></td><td>{x.category || 'Uncategorized'}</td><td>{x.storage_location || '—'}</td>
           <td>{number(x.quantity)} {x.unit || 'kg'}</td><td>{number(x.count_quantity)} {x.count_unit || 'pieces'}</td>
           <td>{Number(x.unit_value) > 0 && <div>{naira(x.unit_value)} / {x.unit || 'kg'}</div>}{Number(x.count_unit_value) > 0 && <div>{naira(x.count_unit_value)} / {x.count_unit || 'pieces'}</div>}{!Number(x.unit_value) && !Number(x.count_unit_value) && '—'}</td>
           <td>{number(x.minimum_count_quantity)} {x.count_unit || 'pieces'}</td><td>{number(x.minimum_stock)} {x.unit || 'kg'}</td>
           <td><span className={'status ' + (x.stock_status === 'Out of Stock' ? 'out' : x.stock_status === 'Low on Stock' ? 'low' : 'ok')}><i/>{x.alert_level==='Critical'?'Critical':x.stock_status}</span>{x.physically_unavailable&&<small className="minimum">Physical discrepancy</small>}</td>
-          <td><div className="row-actions">{supervisor && <><button onClick={() => onReceive(x)}><ArrowDownLeft size={14}/> Receive</button><button onClick={() => onEdit(x)}>Edit details</button><button onClick={()=>onManage(x)}>Stock settings</button><button onClick={()=>onManage(x,'mark')}>Mark unavailable</button></>}{chef && !['stationery','stationary','cutlery','cutleries','tissue','tissues','cleaningmaterial','cleaningmaterials'].includes(String(x.category || '').toLowerCase().replace(/[^a-z]/g,'')) && <button onClick={() => onWithdraw(x)}><ArrowUpRight size={14}/> Record use</button>}</div></td>
+          <td><div className="row-actions">{supervisor && <><button onClick={() => onReceive(x)}><ArrowDownLeft size={14}/> Receive</button><button onClick={() => onEdit(x)}>Edit details</button><button onClick={()=>onManage(x)}>Stock settings</button><button onClick={()=>onManage(x,'mark')}>Mark unavailable</button></>}{chef && !['stationery','stationary','cutlery','cutleries','tissue','tissues','cleaningmaterial','cleaningmaterials'].includes(String(x.category || '').toLowerCase().replace(/[^a-z]/g,'')) && <button onClick={() => onWithdraw(x)}><ArrowUpRight size={14}/> Record use</button>}</div></td>{supervisor&&<td><button type="button" className="delete-inventory-button" onClick={()=>onDelete(x)}>Delete</button></td>}
         </tr>)}</tbody></table></div>
       <div className="table-foot">Showing {filtered.length} of {items.length} items</div>
     </section>
