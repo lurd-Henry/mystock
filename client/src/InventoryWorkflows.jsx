@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ClipboardList, Edit3, Search, TriangleAlert, X } from 'lucide-react';
 import api from './api.js';
+import { CategoryField, StorageField } from './InventoryFields.jsx';
 import { EditStockDetails } from './StockInventory.jsx';
 import './inventory-workflows.css';
 
@@ -114,8 +115,8 @@ export function SmartAdd({token,onClose,onSubmit}) {
         <div className="workflow-actions"><button type="button" className="secondary" onClick={()=>setEditing(true)}><Edit3 size={14}/> Edit item</button>
           <button type="button" className="secondary" onClick={clear}>Cancel selection</button></div></div>:
         <><ItemPicker token={token} value={name} onChange={v=>{selectSequence.current++;setBusy(false);setName(v);setMatch(null);}} onSelect={select} autoFocus/>
-          <label>Category<input required maxLength={100} value={form.category} onChange={e=>update('category',e.target.value)}/></label>
-          <label>Storage location <small>Optional</small><input maxLength={150} value={form.storageLocation} onChange={e=>update('storageLocation',e.target.value)}/></label></>}
+          <CategoryField value={form.category} onChange={v=>update('category',v)}/>
+          <StorageField value={form.storageLocation} onChange={v=>update('storageLocation',v)}/></>}
       {(!selected||selected.initial_weight!=null||selected.initial_count==null)&&<div className="form-row"><label>{selected?'Additional weight':'Weight'}<input type="number" min="0" step="0.001" value={form.weight} onChange={e=>update('weight',e.target.value)}/></label>
         <label>Weight unit<input disabled={!!selected} required={Number(form.weight)>0} value={form.unit} onChange={e=>update('unit',e.target.value)}/></label></div>}
       {(!selected||selected.initial_count!=null||selected.initial_weight==null)&&<div className="form-row"><label>{selected?'Additional count':'Count'}<input type="number" min="0" step="1" value={form.count} onChange={e=>update('count',e.target.value)}/></label>

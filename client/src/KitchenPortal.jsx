@@ -28,18 +28,22 @@ const measured=unit=>['kg','g','litres','ml'].includes(unit);
 
 function IngredientDailyRow({row,editable,save}) {
   const [used,setUsed]=useState(String(Number(row.used))),[status,setStatus]=useState(''),[busy,setBusy]=useState(false);
+  const [portion,setPortion]=useState(String(Number(row.portion)));
   const request=useRef('');
-  const portion=Number(row.portion), prior=Number(row.used), value=Number(used);
+  const total=Number(portion), prior=Number(row.used), value=Number(used);
+  const available=rounded(Number(row.remaining)+prior);
   useEffect(()=>{setUsed(String(Number(row.used)));request.current='';},[row.used]);
-  const valid=used!==''&&Number.isFinite(value)&&value>=prior&&value<=portion&&
-    (measured(row.unit)||Number.isInteger(value))&&Math.abs(value*1000-Math.round(value*1000))<0.0001;
+  useEffect(()=>{setPortion(String(Number(row.portion)));},[row.portion]);
+  const valid=used!==''&&portion!==''&&Number.isFinite(value)&&Number.isFinite(total)&&value>=prior&&value<=total&&total<=available&&
+    (measured(row.unit)||Number.isInteger(value)&&Number.isInteger(total))&&
+    Math.abs(value*1000-Math.round(value*1000))<0.0001&&Math.abs(total*1000-Math.round(total*1000))<0.0001;
   async function submit(e) {
     e.preventDefault();
-    if(!valid||value===prior)return;
+    if(!valid||(value===prior&&total===Number(row.portion)))return;
     if(!request.current)request.current=crypto.randomUUID();
     setBusy(true);setStatus('');
     try {
-      await save(row.ingredient_id,{used:value,unit:row.unit,date:row.usage_date,expectedUsed:prior,requestId:request.current});
+      await save(row.ingredient_id,{used:value,portion:total,unit:row.unit,date:row.usage_date,expectedUsed:prior,requestId:request.current});
       request.current='';setStatus('Saved');
     }catch(err){setStatus(err.message||'Could not save.');}
     finally{setBusy(false);}
@@ -48,13 +52,15 @@ function IngredientDailyRow({row,editable,save}) {
     <div className="kp-row-heading"><div><b>{row.item_name}</b><small>Ingredient · {row.unit}</small></div></div>
     <form onSubmit={submit}>
       <div className="kp-cells">
-        <div>Portion<strong>{portion} {row.unit}</strong></div>
+        <label>Portion ({row.unit}){editable?<input type="number" aria-label={'Portion for '+row.item_name}
+          min={prior} max={available} step={measured(row.unit)?'0.001':'1'} value={portion}
+          onChange={e=>{setPortion(e.target.value);setStatus('');request.current='';}}/>:<strong>{total}</strong>}</label>
         <label>Amount used ({row.unit}){editable?<input type="number" aria-label={'Amount used for '+row.item_name}
-          min={prior} max={portion} step={measured(row.unit)?'0.001':'1'} value={used}
+          min={prior} max={total} step={measured(row.unit)?'0.001':'1'} value={used}
           onChange={e=>{setUsed(e.target.value);setStatus('');request.current='';}}/>:<strong>{prior}</strong>}</label>
-        <div>Remaining<strong>{valid?rounded(portion-value):'—'} {row.unit}</strong></div>
+        <div>Remaining<strong>{valid?rounded(total-value):'-'} {row.unit}</strong></div>
       </div>
-      {editable&&<div className="kp-actions"><button className="primary" disabled={busy||!valid||value===prior}>{busy?'Saving.':'Save usage'}</button>
+      {editable&&<div className="kp-actions"><button className="primary" disabled={busy||!valid||(value===prior&&total===Number(row.portion))}>{busy?'Saving.':'Save usage'}</button>
         <span role="status">{status}</span></div>}
     </form>
   </article>;
@@ -79,7 +85,8 @@ function UsageRow({row,editable,save}) {
   const [portion,setPortion]=useState(String(total)),[used,setUsed]=useState(String(row.used_portions));
   const [status,setStatus]=useState(''),[busy,setBusy]=useState(false),[expanded,setExpanded]=useState(false);
   useEffect(()=>{setPortion(String(total));setUsed(String(row.used_portions));},[total,row.used_portions,row.version]);
-  const valid=portion!==''&&used!==''&&Number.isSafeInteger(Number(portion))&&Number.isSafeInteger(Number(used))&&
+  const precise=v=>Number.isFinite(Number(v))&&Math.abs(Number(v)*1000-Math.round(Number(v)*1000))<0.0001;
+  const valid=portion!==''&&used!==''&&precise(portion)&&precise(used)&&
     Number(portion)>=Number(row.opening_portions)&&Number(used)>=0&&Number(used)<=Number(portion);
   async function submit() {
     if(!valid){setStatus('Used must be between zero and the total portions.');return;}
@@ -92,8 +99,8 @@ function UsageRow({row,editable,save}) {
     <div className="kp-row-heading"><div><b>{row.item_name}</b><small>{quantities(row)}</small></div>
       {row.carried_forward&&<span className="kp-tag">Carried forward</span>}</div>
     <div className="kp-cells">
-      <label>Portion{editable?<input aria-label={'Portion for '+row.item_name} type="number" min={row.opening_portions} step="1" value={portion} onChange={e=>{setPortion(e.target.value);setStatus('');}}/>:<strong>{total}</strong>}</label>
-      <label>Amount used{editable?<input aria-label={'Amount used for '+row.item_name} type="number" min="0" step="1" value={used} onChange={e=>{setUsed(e.target.value);setStatus('');}}/>:<strong>{row.used_portions}</strong>}</label>
+      <label>Portion{editable?<input aria-label={'Portion for '+row.item_name} type="number" min={row.opening_portions} step={Number(row.weight)>0?'0.001':'1'} value={portion} onChange={e=>{setPortion(e.target.value);setStatus('');}}/>:<strong>{total}</strong>}</label>
+      <label>Amount used{editable?<input aria-label={'Amount used for '+row.item_name} type="number" min="0" step={Number(row.weight)>0?'0.001':'1'} value={used} onChange={e=>{setUsed(e.target.value);setStatus('');}}/>:<strong>{row.used_portions}</strong>}</label>
       <div>Remaining<strong>{valid?Number(portion)-Number(used):'—'}</strong></div>
     </div>
     {editable&&<div className="kp-actions"><button className="primary" disabled={busy||!valid} onClick={submit}>Save</button><span role="status">{status}</span></div>}

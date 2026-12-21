@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Boxes, Maximize2, Minimize2, Plus, Search, X } from 'lucide-react';
 import './stock-inventory.css';
 import api from './api.js';
+import { CategoryField, StorageField } from './InventoryFields.jsx';
 
 const countUnits = ['pieces', 'crate', 'bag', 'carton', 'pack', 'bottle', 'basket'];
 const number = value => Number(value || 0).toLocaleString('en-NG', { maximumFractionDigits: 3 });
@@ -126,8 +127,8 @@ export function EditStockDetails({ data, onClose, onSubmit }) {
     <div className="dialog-top"><span className="dialog-icon"><Boxes size={18}/></span><button className="close" onClick={onClose}><X size={18}/></button></div>
     <h2>Edit item details</h2><form className="stack dialog-form" onSubmit={submit}>
       <label>Item name<input required maxLength={150} value={name} onChange={e => setName(e.target.value)}/></label>
-      <label>Category<input required maxLength={100} value={category} onChange={e => setCategory(e.target.value)}/></label>
-      <label>Storage location<input maxLength={150} value={storageLocation} onChange={e=>setStorageLocation(e.target.value)} placeholder="e.g. Walk-in Cooler"/></label>
+      <CategoryField value={category} onChange={setCategory}/>
+      <StorageField value={storageLocation} onChange={setStorageLocation}/>
       <label>Weight unit<input maxLength={30} value={unit} onChange={e=>setUnit(e.target.value)}/></label>
       {unit!==(item.unit||'')&&<label>New weight units per old unit<input required type="number" min="0.000001" step="any" value={weightFactor} onChange={e=>{setWeightFactor(e.target.value);if(basis==='weight'&&Number(e.target.value)>0)setPrice(String(Math.round(Number(item.unit_value||0)/Number(e.target.value)*100)/100));}}/><small>Balances and thresholds will be converted.</small></label>}
       <label>Count unit<input maxLength={30} value={countUnit} onChange={e=>setCountUnit(e.target.value)}/></label>
