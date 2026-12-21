@@ -102,8 +102,8 @@ export function ManagedSupplies({loadSupplies,manage}) {
     <p>Adjust physical quantities or remove retired equipment and crockery.</p></div></div>
     <div className="fm-filters"><label>Search<input value={search} onChange={e=>setSearch(e.target.value)}/></label></div>
     <Feedback error={loadError||(!dialog?error:'')} message={message}/>
-    {loading&&!rows.length?<p>Loading supplies…</p>:<div className="fm-table-wrap"><table><thead><tr><th>Item</th><th>Brand</th><th>Available</th><th>Actions</th></tr></thead>
-      <tbody>{filtered.map(r=><tr key={r.id}><td><b>{r.name}</b></td><td>{r.brand||'—'}</td><td>{r.stock_unit?amount(r.available_quantity)+' '+r.stock_unit:r.quantity_description||'Set quantity'}</td>
+    {loading&&!rows.length?<p>Loading supplies…</p>:<div className="fm-table-wrap"><table><thead><tr><th>ITEM</th><th>BRAND</th><th>DESCRIPTION</th><th>QUANTITY</th><th>Actions</th></tr></thead>
+      <tbody>{filtered.map(r=><tr key={r.id}><td><b>{r.name}</b></td><td>{r.brand||'—'}</td><td>{r.description||'—'}</td><td>{r.stock_unit?amount(r.available_quantity)+' '+r.stock_unit:r.quantity_description||'—'}</td>
         <td><div className="row-actions"><button onClick={()=>open('edit',r)}>Edit</button><button onClick={()=>open('archive',r)}>Delete</button></div></td></tr>)}</tbody></table>{!filtered.length&&<p>No supplies found.</p>}</div>}
     {dialog&&<Dialog title={dialog.type==='archive'?'Delete supply':'Edit supply quantity'} onClose={()=>setDialog(null)}>
       <form className="stack" onSubmit={submit}><p>{dialog.row.name}</p>
