@@ -21,8 +21,8 @@ async function ingredient(db,team,id) {
   return row;
 }
 async function movement(db,id,action,before,after,unit,actor,reason=null,usage=null) {
-  await db.query(`INSERT INTO ingredient_stock_movements(ingredient_id,action,previous_quantity,new_quantity,unit,actor_id,reason,usage_id)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[id,action,before,after,unit,actor,reason,usage]);
+  await db.query(`INSERT INTO ingredient_stock_movements(ingredient_id,action,previous_quantity,new_quantity,unit,actor_id,reason,usage_id,created_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp())`,[id,action,before,after,unit,actor,reason,usage]);
 }
 export async function addIngredient(pool,team,actor,{name,quantity,unit,ingredientId}) {
   const title=clean(name), measure=stockMeasure(quantity,unit,true);
@@ -54,21 +54,36 @@ export async function archiveIngredient(pool,team,actor,id,reason) {
     return {ok:true};
   });
 }
-async function deduct(db,team,actor,id,measure,requestId,spoilageId=null) {
+export async function restockIngredient(pool,team,actor,id,input={}) {
+  const measure=stockMeasure(input.quantity,input.unit);
+  return transaction(pool,async db=>{
+    const row=await ingredient(db,team,id);
+    if(row.stock_unit!==measure.unit)throw new Error('Keep the existing ingredient unit.');
+    const before=Number(row.stock_quantity);
+    if(input.expectedQuantity==null||Number(input.expectedQuantity)!==before)
+      throw new Error('Stock changed. Refresh before restocking.');
+    const after=Math.round((before+measure.quantity)*1000)/1000;
+    if(after>=1e9)throw new Error('The resulting stock quantity is too large.');
+    await db.query('UPDATE ingredient_catalog SET stock_quantity=$2 WHERE id=$1',[id,after]);
+    await movement(db,id,'restock',before,after,measure.unit,actor,'Supervisor restock');
+    return {quantity:after,unit:measure.unit};
+  });
+}
+async function deduct(db,team,actor,id,measure,requestId,spoilageId=null,usageDate=null) {
   const row=await ingredient(db,team,id);
   if(requestId){
     const prior=(await db.query('SELECT id,ingredient_id FROM kitchen_ingredient_usage WHERE request_id=$1',[requestId])).rows[0];
     if(prior){if(prior.ingredient_id!==id)throw new Error('This entry reference was already used.');return prior;}
   }
-  if(!row.stock_unit||row.stock_unit!==measure.unit)throw new Error('Use the ingredient’s configured stock unit.');
+  if(!row.stock_unit||row.stock_unit!==measure.unit)throw new Error("Use the ingredient's configured stock unit.");
   const before=Number(row.stock_quantity), after=Math.round((before-measure.quantity)*1000)/1000;
   if(after<0)throw new Error('The deduction exceeds available ingredient stock.');
   const weight=measure.unit==='kg'?measure.quantity:null;
   const count=measure.unit==='pieces'?measure.quantity:null;
   const usage=(await db.query(`INSERT INTO kitchen_ingredient_usage(ingredient_id,weight_kg,item_count,count_unit,
-      recorded_by,quantity_used,unit_used,request_id,spoilage_id)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,ingredient_id`,
-    [id,weight,count,count?'pieces':null,actor,measure.quantity,measure.unit,requestId,spoilageId])).rows[0];
+      recorded_by,quantity_used,unit_used,request_id,spoilage_id,usage_date)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::date,(clock_timestamp() AT TIME ZONE 'Africa/Lagos')::date)) RETURNING id,ingredient_id`,
+    [id,weight,count,count?'pieces':null,actor,measure.quantity,measure.unit,requestId,spoilageId,usageDate])).rows[0];
   await db.query('UPDATE ingredient_catalog SET stock_quantity=$2 WHERE id=$1',[id,after]);
   await movement(db,id,spoilageId?'spoilage':'deduction',before,after,measure.unit,actor,null,usage.id);
   return usage;
@@ -77,6 +92,58 @@ export async function deductIngredient(pool,team,actor,id,input={}) {
   const measure=stockMeasure(input.quantity,input.unit);
   if(!input.requestId)throw new Error('An entry reference is required.');
   return transaction(pool,db=>deduct(db,team,actor,id,measure,input.requestId));
+}
+
+// Reconstruct each day's closing stock from the movement ledger. Today's
+// balance comes directly from the live catalogue.
+export async function readIngredientDays(pool,team,start,end) {
+  const {rows}=await pool.query(`WITH dates AS (
+      SELECT d::date AS day FROM generate_series($2::date,$3::date,interval '1 day') d
+    ), balances AS (
+      SELECT i.id AS ingredient_id,i.name AS item_name,i.stock_unit AS unit,d.day,
+        CASE WHEN d.day=(clock_timestamp() AT TIME ZONE 'Africa/Lagos')::date
+          THEN i.stock_quantity ELSE COALESCE(m.new_quantity,0) END AS remaining,
+        COALESCE(u.used,0) AS used
+      FROM ingredient_catalog i CROSS JOIN dates d
+      LEFT JOIN LATERAL (
+        SELECT new_quantity FROM ingredient_stock_movements
+        WHERE ingredient_id=i.id AND created_at < ((d.day+1)::timestamp AT TIME ZONE 'Africa/Lagos')
+        ORDER BY created_at DESC,id DESC LIMIT 1
+      ) m ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT SUM(quantity_used) AS used FROM kitchen_ingredient_usage
+        WHERE ingredient_id=i.id AND usage_date=d.day AND unit_used=i.stock_unit AND spoilage_id IS NULL
+      ) u ON TRUE
+      WHERE i.team_id=$1 AND i.archived_at IS NULL AND i.stock_unit IS NOT NULL
+    )
+    SELECT ingredient_id,item_name,unit,to_char(day,'YYYY-MM-DD') AS usage_date,
+      remaining,used,remaining+used AS portion
+    FROM balances WHERE remaining>0 OR used>0 ORDER BY day,lower(item_name),ingredient_id`,[team,start,end]);
+  return rows;
+}
+
+// The daily total is cumulative. Only the increase creates a stock movement.
+export async function setIngredientDailyUsage(pool,team,actor,id,input={}) {
+  const used=stockMeasure(input.used,input.unit,true).quantity;
+  if(!input.requestId)throw new Error('An entry reference is required.');
+  return transaction(pool,async db=>{
+    const row=await ingredient(db,team,id);
+    const today=(await db.query("SELECT to_char(clock_timestamp() AT TIME ZONE 'Africa/Lagos','YYYY-MM-DD') AS today")).rows[0].today;
+    if(input.date!==today)throw new Error('Only today’s usage can be edited.');
+    const prior=(await db.query('SELECT id,ingredient_id FROM kitchen_ingredient_usage WHERE request_id=$1',[input.requestId])).rows[0];
+    if(prior){if(prior.ingredient_id!==id)throw new Error('This entry reference was already used.');return {ok:true};}
+    if(!row.stock_unit||row.stock_unit!==input.unit)throw new Error("Use the ingredient's configured stock unit.");
+    const current=Number((await db.query(`SELECT COALESCE(SUM(quantity_used),0) AS used FROM kitchen_ingredient_usage
+      WHERE ingredient_id=$1 AND usage_date=$2::date AND spoilage_id IS NULL AND unit_used=$3`,
+      [id,today,row.stock_unit])).rows[0].used);
+    if(!Number.isFinite(Number(input.expectedUsed))||Math.abs(current-Number(input.expectedUsed))>0.000001)
+      throw new Error('Today’s usage changed. Refresh before saving.');
+    const delta=Math.round((used-current)*1000)/1000;
+    if(delta<0)throw new Error('Recorded usage cannot be reduced here.');
+    if(delta>Number(row.stock_quantity))throw new Error('Usage exceeds available ingredient stock.');
+    if(delta>0)await deduct(db,team,actor,id,{quantity:delta,unit:row.stock_unit},input.requestId,null,today);
+    return {ok:true};
+  });
 }
 export async function recordBadStock(pool,team,actor,input={}) {
   const measure=stockMeasure(input.quantity,input.unit), reason=clean(input.reason);
@@ -89,7 +156,7 @@ export async function recordBadStock(pool,team,actor,input={}) {
     if(input.ingredientId){
       const row=await ingredient(db,team,input.ingredientId);
       if(row.stock_unit!==measure.unit||measure.quantity>Number(row.stock_quantity))
-        throw new Error('Choose the ingredient’s unit and a quantity within available stock.');
+        throw new Error("Choose the ingredient's unit and a quantity within available stock.");
       name=row.name;id=row.id;status='pending';
     } else if(name) {
       const match=(await db.query('SELECT id FROM ingredient_catalog WHERE team_id=$1 AND lower(trim(name))=lower($2) AND archived_at IS NULL LIMIT 1',[team,name])).rows[0];

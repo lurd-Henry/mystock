@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { readKitchenDays } from "./kitchen-ledger.js";
 import { listKitchenIngredients } from "./fitmeals-registers.js";
-import { listBadStock } from "./ingredient-management.js";
+import { listBadStock, readIngredientDays } from "./ingredient-management.js";
 
 export const normalizeName = value => String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -123,10 +123,11 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
       if(!valid(start)||!valid(end)||start>end||Date.parse(end)-Date.parse(start)>6*86400000)
         return res.status(400).json({message:"Choose a valid daily or weekly period."});
       try {
-        const [ledger,ingredients,pendingSpoilage]=await Promise.all([
-          readKitchenDays(pool,req.user.teamId,start,end),listKitchenIngredients(pool,req.user.teamId),listBadStock(pool,req.user.teamId,true)
+        const [ledger,ingredients,pendingSpoilage,ingredientDays]=await Promise.all([
+          readKitchenDays(pool,req.user.teamId,start,end),listKitchenIngredients(pool,req.user.teamId),listBadStock(pool,req.user.teamId,true),
+          readIngredientDays(pool,req.user.teamId,start,end)
         ]);
-        return res.json({...ledger,ingredients,pendingSpoilage});
+        return res.json({...ledger,ingredients,pendingSpoilage,ingredientDays});
       } catch {return res.status(400).json({message:"Could not load kitchen usage for this period."});}
     }
     const date=String(req.query.date || "");

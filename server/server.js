@@ -12,7 +12,7 @@ import { createInventoryWorkflows, lockInventoryName, inventoryEvent, convertSto
 import { createDailySupplyRouter, createDailyPurchaseRouter, saveDailyRegister } from "./daily-supply.js";
 import { listIngredients, listKitchenSupplies, listKitchenIngredients, importFitMeals } from "./fitmeals-registers.js";
 import { readKitchenDays, updateKitchenDay } from "./kitchen-ledger.js";
-import { addIngredient, archiveIngredient, deductIngredient, recordBadStock, processBadStock, listBadStock, adjustKitchenSupply } from "./ingredient-management.js";
+import { addIngredient, archiveIngredient, deductIngredient, recordBadStock, processBadStock, listBadStock, adjustKitchenSupply, setIngredientDailyUsage, restockIngredient } from "./ingredient-management.js";
 
 import pool from "./config/db.js";
 
@@ -186,6 +186,7 @@ app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (r
             if (action==="import") return res.json({counts:await importFitMeals(pool,req.user.teamId)});
             if (action==="ingredientAdd") return res.json(await addIngredient(pool,req.user.teamId,req.user.sub,req.body.values||{}));
             if (action==="ingredientArchive") return res.json(await archiveIngredient(pool,req.user.teamId,req.user.sub,req.body.id,req.body.reason));
+            if (action==="ingredientRestock") return res.json(await restockIngredient(pool,req.user.teamId,req.user.sub,req.body.id,req.body.values||{}));
             if (action==="badStockList") return res.json({rows:await listBadStock(pool,req.user.teamId)});
             if (action==="badStockAdd") return res.status(201).json(await recordBadStock(pool,req.user.teamId,req.user.sub,req.body.values||{}));
             if (action==="supplyAdjust") return res.json(await adjustKitchenSupply(pool,req.user.teamId,req.user.sub,req.body.id,req.body.values||{}));
@@ -297,6 +298,8 @@ app.post("/api/inventory/:id/withdraw", authenticate, allow("chef"), async (req,
                 return res.json(await updateKitchenDay(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values || {}));
             if (req.body.kitchenAction==="ingredientUsage")
                 return res.status(201).json(await deductIngredient(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values || {}));
+            if (req.body.kitchenAction==="ingredientDailyUsage")
+                return res.json(await setIngredientDailyUsage(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values || {}));
             if (req.body.kitchenAction==="processSpoilage")
                 return res.json(await processBadStock(pool,req.user.teamId,req.user.sub,req.params.id));
             return res.status(400).json({message:"Unknown kitchen action."});

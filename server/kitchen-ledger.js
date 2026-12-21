@@ -88,6 +88,8 @@ export async function readKitchenDays(pool,teamId,start,end) {
     await syncSources(db,teamId,today);
     await materialize(db,teamId,end);
     const {rows} = await db.query(daySelect+` WHERE b.team_id=$1 AND d.usage_date BETWEEN $2::date AND $3::date
+      AND NOT EXISTS (SELECT 1 FROM ingredient_catalog i WHERE i.team_id=b.team_id
+        AND lower(trim(i.name))=lower(trim(b.item_name)))
       ORDER BY d.usage_date,b.item_name,b.id`,[teamId,start,end]);
     return {today,days:rows.map(d=>({...d,remaining:closingBalance(d),carried_forward:!!d.previous_day_id}))};
   });

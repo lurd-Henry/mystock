@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stockMeasure, deductIngredient, recordBadStock, processBadStock, adjustKitchenSupply } from './ingredient-management.js';
+import { stockMeasure, deductIngredient, recordBadStock, processBadStock, adjustKitchenSupply, setIngredientDailyUsage, restockIngredient } from './ingredient-management.js';
 
 function memoryPool() {
   const state={ingredient:{id:'i',name:'Oil',stock_quantity:5,stock_unit:'kg'},usage:[],bad:[],moves:[],
@@ -11,6 +11,8 @@ function memoryPool() {
     if(sql==='BEGIN'){snapshot=structuredClone(state);return rows();}
     if(sql==='ROLLBACK'){Object.assign(state,snapshot);return rows();}
     if(sql==='COMMIT'||sql.includes('pg_advisory_xact_lock'))return rows();
+    if(sql.includes("AS today"))return {rows:[{today:'2026-12-21'}]};
+    if(sql.includes('SELECT COALESCE(SUM(quantity_used)'))return {rows:[{used:state.usage.filter(u=>!u.spoilage).reduce((n,u)=>n+u.quantity,0)}]};
     if(sql.includes('SELECT * FROM ingredient_catalog'))return {rows:a[0]===state.ingredient.id?[{...state.ingredient}]:[]};
     if(sql.includes('SELECT id,ingredient_id FROM kitchen_ingredient_usage'))return {rows:state.usage.filter(u=>u.request===a[0])};
     if(sql.includes('INSERT INTO kitchen_ingredient_usage')){
@@ -65,4 +67,27 @@ test('supply adjustments and removal preserve an adjustment record',async()=>{
 test('units and precision are validated',()=>{
   assert.deepEqual(stockMeasure('1.25','litres'),{quantity:1.25,unit:'litres'});
   for(const [q,u] of [[-1,'kg'],[1.5,'pieces'],[1,'unknown'],[0,'kg']])assert.throws(()=>stockMeasure(q,u));
+});
+
+test('daily usage records only the increase and preserves fractional balances',async()=>{
+  const pool=memoryPool();
+  pool.state.ingredient.stock_quantity=0.5;
+  const values={used:0.09,unit:'kg',date:'2026-12-21',expectedUsed:0,requestId:'r1'};
+  await setIngredientDailyUsage(pool,'team','chef','i',values);
+  assert.equal(pool.state.ingredient.stock_quantity,0.41);
+  await setIngredientDailyUsage(pool,'team','chef','i',values);
+  assert.equal(pool.state.usage.length,1);
+  await setIngredientDailyUsage(pool,'team','chef','i',{...values,used:0.15,expectedUsed:0.09,requestId:'r2'});
+  assert.equal(pool.state.ingredient.stock_quantity,0.35);
+  await assert.rejects(setIngredientDailyUsage(pool,'team','chef','i',{...values,requestId:'r3'}),/changed/);
+  await assert.rejects(setIngredientDailyUsage(pool,'team','chef','i',{...values,date:'2026-12-20',requestId:'r4'}),/today/);
+});
+
+test('restocking restores an empty ingredient and rejects stale balances',async()=>{
+  const pool=memoryPool();
+  pool.state.ingredient.stock_quantity=0;
+  await restockIngredient(pool,'team','supervisor','i',{quantity:0.5,unit:'kg',expectedQuantity:0});
+  assert.equal(pool.state.ingredient.stock_quantity,0.5);
+  assert.equal(pool.state.moves[0][1],'restock');
+  await assert.rejects(restockIngredient(pool,'team','supervisor','i',{quantity:0.5,unit:'kg',expectedQuantity:0}),/changed/);
 });
