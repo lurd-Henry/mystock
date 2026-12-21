@@ -23,6 +23,56 @@ function quantities(row) {
     Number(row.item_count)>0?Number(row.item_count)+' '+(row.count_unit||'pieces'):''].filter(Boolean).join(' / ')||'—';
 }
 function balance(row) {return Number(row.opening_portions)+Number(row.prepared_portions)-Number(row.used_portions);}
+const rounded=n=>Number(Number(n).toFixed(3));
+const measured=unit=>['kg','g','litres','ml'].includes(unit);
+
+function IngredientDailyRow({row,editable,save}) {
+  const [used,setUsed]=useState(String(Number(row.used))),[status,setStatus]=useState(''),[busy,setBusy]=useState(false);
+  const request=useRef('');
+  const portion=Number(row.portion), prior=Number(row.used), value=Number(used);
+  useEffect(()=>{setUsed(String(Number(row.used)));request.current='';},[row.used]);
+  const valid=used!==''&&Number.isFinite(value)&&value>=prior&&value<=portion&&
+    (measured(row.unit)||Number.isInteger(value))&&Math.abs(value*1000-Math.round(value*1000))<0.0001;
+  async function submit(e) {
+    e.preventDefault();
+    if(!valid||value===prior)return;
+    if(!request.current)request.current=crypto.randomUUID();
+    setBusy(true);setStatus('');
+    try {
+      await save(row.ingredient_id,{used:value,unit:row.unit,date:row.usage_date,expectedUsed:prior,requestId:request.current});
+      request.current='';setStatus('Saved');
+    }catch(err){setStatus(err.message||'Could not save.');}
+    finally{setBusy(false);}
+  }
+  return <article className="kp-row kp-ingredient-row">
+    <div className="kp-row-heading"><div><b>{row.item_name}</b><small>Ingredient · {row.unit}</small></div></div>
+    <form onSubmit={submit}>
+      <div className="kp-cells">
+        <div>Portion<strong>{portion} {row.unit}</strong></div>
+        <label>Amount used ({row.unit}){editable?<input type="number" aria-label={'Amount used for '+row.item_name}
+          min={prior} max={portion} step={measured(row.unit)?'0.001':'1'} value={used}
+          onChange={e=>{setUsed(e.target.value);setStatus('');request.current='';}}/>:<strong>{prior}</strong>}</label>
+        <div>Remaining<strong>{valid?rounded(portion-value):'—'} {row.unit}</strong></div>
+      </div>
+      {editable&&<div className="kp-actions"><button className="primary" disabled={busy||!valid||value===prior}>{busy?'Saving.':'Save usage'}</button>
+        <span role="status">{status}</span></div>}
+    </form>
+  </article>;
+}
+
+function IngredientWeek({rows}) {
+  const groups=new Map();
+  [...rows].sort((a,b)=>a.usage_date.localeCompare(b.usage_date)).forEach(r=>{
+    const g=groups.get(r.ingredient_id)||{name:r.item_name,unit:r.unit,used:0,remaining:0,days:[]};
+    g.used=rounded(g.used+Number(r.used));g.remaining=Number(r.remaining);g.days.push(r);groups.set(r.ingredient_id,g);
+  });
+  if(!groups.size)return null;
+  return <section className="kp-panel"><h2>Ingredient usage</h2>
+    {[...groups].map(([id,g])=><details className="kp-week-batch" key={id}><summary><b>{g.name}</b>
+      <small>Used {g.used} {g.unit} · Remaining {g.remaining} {g.unit}</small></summary>
+      {g.days.map(d=><p key={d.usage_date}>{label(d.usage_date)} · Portion {Number(d.portion)} · Used {Number(d.used)} · Remaining {Number(d.remaining)} {g.unit}</p>)}
+    </details>)}</section>;
+}
 
 function UsageRow({row,editable,save}) {
   const total=Number(row.opening_portions)+Number(row.prepared_portions);
@@ -93,10 +143,11 @@ function WeeklyTable({days,start,end}) {
 
 // readDays(start,end) returns {today,days}; saveDay(id,values) persists and returns the updated row.
 // Supply these adapters from the application's existing data layer.
-export default function KitchenPortal({readDays,saveDay,ingredients=[],pending=[],recordUsage,processSpoilage,onExit}) {
+export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingredients=[],pending=[],recordUsage,processSpoilage,onExit}) {
   const [now,setNow]=useState(()=>new Date()),[selected,setSelected]=useState(()=>lagosDate(new Date()));
   const [mode,setMode]=useState('daily'),[week,setWeek]=useState(()=>monday(lagosDate(new Date())));
   const [days,setDays]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0);
+  const [ingredientDays,setIngredientDays]=useState([]);
   const today=lagosDate(now);
   const previousToday=useRef(today);
   useEffect(()=>{const timer=setInterval(()=>setNow(new Date()),1000);return()=>clearInterval(timer);},[]);
@@ -107,17 +158,18 @@ export default function KitchenPortal({readDays,saveDay,ingredients=[],pending=[
   const start=mode==='weekly'?week:selected;
   const end=mode==='weekly'?(shift(week,6)>today?today:shift(week,6)):selected;
   useEffect(()=>{
-    let active=true;setLoading(true);setError('');setDays([]);
-    readDays(start,end).then(data=>{if(active)setDays(data.days||[]);}).catch(e=>{if(active)setError(e.message);})
+    let active=true;setLoading(true);setError('');setDays([]);setIngredientDays([]);
+    readDays(start,end).then(data=>{if(active){setDays(data.days||[]);setIngredientDays(data.ingredientDays||[]);}}).catch(e=>{if(active)setError(e.message);})
       .finally(()=>{if(active)setLoading(false);});
     return()=>{active=false;};
   },[readDays,start,end,revision]);
   useEffect(()=>{
     let active=true;
-    const timer=setInterval(()=>readDays(start,end).then(data=>{if(active)setDays(data.days||[]);}).catch(()=>{}),15000);
+    const timer=setInterval(()=>readDays(start,end).then(data=>{if(active){setDays(data.days||[]);setIngredientDays(data.ingredientDays||[]);}}).catch(()=>{}),15000);
     return()=>{active=false;clearInterval(timer);};
   },[readDays,start,end]);
-  async function refresh(){const data=await readDays(start,end);setDays(data.days||[]);}
+  async function refresh(){const data=await readDays(start,end);setDays(data.days||[]);setIngredientDays(data.ingredientDays||[]);}
+  async function saveIngredient(id,values){await saveIngredientDay(id,values);await refresh();}
   async function save(id,values) {
     const result=await saveDay(id,values);
     setDays(rows=>rows.map(r=>r.id===id?{...r,...result}:r));
@@ -126,7 +178,7 @@ export default function KitchenPortal({readDays,saveDay,ingredients=[],pending=[
   return <main className="kitchen-portal">
     <header className="kp-header"><b>MyStock <span>Kitchen</span></b>{onExit&&<button onClick={onExit}>Exit</button>}</header>
     <div className="kp-content">
-      {mode==='ingredients'?<KitchenStock ingredients={ingredients} pending={pending} recordUsage={recordUsage} processSpoilage={processSpoilage} onChanged={refresh}/>:mode==='daily'?<><section className="kp-intro"><small>KITCHEN USAGE</small>
+      {mode==='ingredients'?<KitchenStock ingredients={ingredients.filter(i=>Number(i.stock_quantity)>0)} pending={pending} recordUsage={recordUsage} processSpoilage={processSpoilage} onChanged={refresh}/>:mode==='daily'?<><section className="kp-intro"><small>KITCHEN USAGE</small>
         <h1>{selected===today?'Today’s kitchen usage':'Daily kitchen usage'}</h1>
         <p>{label(selected,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</p>
         <p><Clock3 size={15}/> {now.toLocaleTimeString('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit'})} WAT</p></section>
@@ -139,8 +191,11 @@ export default function KitchenPortal({readDays,saveDay,ingredients=[],pending=[
         <div className="kp-date"><button onClick={()=>setWeek(shift(week,-7))}>Previous week</button>
           <button disabled={week>=monday(today)} onClick={()=>setWeek(shift(week,7))}>Next week</button></div></section>}
       {error&&<p className="kp-notice" role="alert">{error}</p>}
+      {mode==='daily'&&!loading&&ingredientDays.filter(row=>selected!==today||Number(row.remaining)>0).map(row=>
+        <IngredientDailyRow key={row.ingredient_id+row.usage_date} row={row} editable={selected===today} save={saveIngredient}/>)}
+      {mode==='weekly'&&!loading&&<IngredientWeek rows={ingredientDays}/>}
       {mode==='ingredients'?null:loading?<p>Loading usage…</p>:mode==='weekly'?<WeeklyTable days={days} start={start} end={end}/>:
-        !days.length?<p className="kp-panel">No kitchen usage recorded for this date.</p>:
+        !days.length?(!ingredientDays.some(row=>selected!==today||Number(row.remaining)>0)&&<p className="kp-panel">No kitchen usage recorded for this date.</p>):
         days.map(row=><UsageRow key={row.id} row={row} editable={selected===today} save={save}/>)}
     </div>
     <nav className="kp-nav"><button className={mode==='daily'&&selected===today?'active':''} onClick={goToday}><CalendarDays size={20}/>Today</button>

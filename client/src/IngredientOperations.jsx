@@ -46,8 +46,10 @@ export function ManagedIngredients({loadIngredients,manage,onImport}) {
     e.preventDefault();setBusy(true);setError('');
     try{
       if(dialog.type==='archive')await manage('ingredientArchive',{id:dialog.row.id,reason});
+      else if(dialog.type==='restock')await manage('ingredientRestock',{id:dialog.row.id,
+        values:{quantity,unit,expectedQuantity:Number(dialog.row.stock_quantity)}});
       else await manage('ingredientAdd',{values:{name,quantity,unit,ingredientId:dialog.row?.id}});
-      setMessage(dialog.type==='archive'?'Ingredient removed from active inventory.':'Opening stock saved.');
+      setMessage(dialog.type==='archive'?'Ingredient removed from active inventory.':dialog.type==='restock'?'Stock added.':'Opening stock saved.');
       setDialog(null);setRevision(v=>v+1);
     }catch(err){setError(err.message);}finally{setBusy(false);}
   }
@@ -68,13 +70,14 @@ export function ManagedIngredients({loadIngredients,manage,onImport}) {
       <tbody>{filtered.map(r=><tr key={r.id}><td><b>{r.name}</b></td><td>{r.stock_unit?amount(r.stock_quantity)+' '+r.stock_unit:'Opening stock needed'}</td>
         <td>{r.used_measures?.map(c=>amount(c.quantity)+' '+c.unit).join(' / ')||'—'}</td>
         <td><div className="row-actions">{!r.stock_unit&&<button onClick={()=>open('opening',r)}>Set opening stock</button>}
+          {r.stock_unit&&<button onClick={()=>open('restock',r)}>Add stock</button>}
           <button onClick={()=>open('archive',r)}>Remove</button></div></td></tr>)}</tbody></table>{!filtered.length&&<p>No ingredients found.</p>}</div>}
-    {dialog&&<Dialog title={dialog.type==='archive'?'Remove ingredient':dialog.type==='opening'?'Set opening stock':'Add ingredient'} onClose={()=>setDialog(null)}>
+    {dialog&&<Dialog title={dialog.type==='archive'?'Remove ingredient':dialog.type==='restock'?'Add ingredient stock':dialog.type==='opening'?'Set opening stock':'Add ingredient'} onClose={()=>setDialog(null)}>
       <form className="stack" onSubmit={submit}>{dialog.type==='archive'?<><p>Remove {dialog.row.name} from active inventory? Its history will remain.</p>
         <label>Reason (optional)<input maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)}/></label></>:
         <><label>Ingredient name<input required maxLength={150} readOnly={!!dialog.row} value={name} onChange={e=>setName(e.target.value)}/></label>
-          <label>Opening quantity<input required type="number" min="0" step="0.001" value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
-          <label>Unit<Unit value={unit} onChange={setUnit}/></label></>}
+          <label>{dialog.type==='restock'?'Quantity to add':'Opening quantity'}<input required type="number" min={dialog.type==='restock'?'0.001':'0'} step="0.001" value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
+          <label>Unit<Unit value={unit} onChange={setUnit} disabled={dialog.type==='restock'}/></label></>}
         <Feedback error={error}/><div className="dialog-actions"><button type="button" className="secondary" onClick={()=>setDialog(null)}>Cancel</button>
           <button className="primary" disabled={busy}>{busy?'Saving…':dialog.type==='archive'?'Confirm removal':'Save'}</button></div></form></Dialog>}
   </section>;

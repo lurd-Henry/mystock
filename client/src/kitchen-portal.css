@@ -15,6 +15,8 @@
 .kp-date input { min-height:44px; min-width:0; max-width:100%; border:1px solid #d8d6e6; border-radius:9px; background:white; padding:8px; }
 .kp-notice { background:#fff3df; border:1px solid #f0d4aa; border-radius:10px; color:#754612; padding:12px; font-size:14px; margin:0; }
 .kp-row, .kp-panel { background:#fff; border:1px solid #dedeea; border-radius:12px; padding:14px; min-width:0; }
+.kp-ingredient-row { display:block !important; }
+.kp-ingredient-row .kp-row-heading { margin-bottom:12px; }
 .kp-row-heading { display:flex; justify-content:space-between; align-items:start; gap:8px; margin-bottom:12px; }
 .kp-row-heading b { display:block; font-size:18px; }
 .kp-row-heading small, .kp-week-batch small { display:block; color:#65667c; margin-top:4px; }
