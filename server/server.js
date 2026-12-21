@@ -10,8 +10,9 @@ import { createOperationsRouter } from "./operations.js";
 import { createStaffPermissionsRouter } from "./staff-permissions.js";
 import { createInventoryWorkflows, lockInventoryName, inventoryEvent, convertStockUnits } from "./inventory-workflows.js";
 import { createDailySupplyRouter, createDailyPurchaseRouter, saveDailyRegister } from "./daily-supply.js";
-import { listIngredients, listKitchenSupplies, listKitchenIngredients, recordIngredientUsage, importFitMeals } from "./fitmeals-registers.js";
+import { listIngredients, listKitchenSupplies, listKitchenIngredients, importFitMeals } from "./fitmeals-registers.js";
 import { readKitchenDays, updateKitchenDay } from "./kitchen-ledger.js";
+import { addIngredient, archiveIngredient, deductIngredient, recordBadStock, processBadStock, listBadStock, adjustKitchenSupply } from "./ingredient-management.js";
 
 import pool from "./config/db.js";
 
@@ -22,7 +23,7 @@ const app = express();
 app.use(helmet());
 
 app.use(cors({
-    origin: process.env.CLIENT_URL || "https://mystock-gmpr.onrender.com",
+    origin: process.env.CLIENT_URL || "https://mystock-chi.vercel.app",
     credentials: true
 }));
 
@@ -127,7 +128,9 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
           FROM users u JOIN teams t ON t.id=u.team_id WHERE u.email=lower($1)`, [email]);
         const user = rows[0];
         if (!user || !user.is_active || !(await bcrypt.compare(password, user.password_hash))) return res.status(401).json({ message: "Email or password is incorrect." });
-        res.json({ token: issueToken(user), user: { id: user.id, full_name: user.full_name, email: user.email, role: user.role, team_id: user.team_id, team_name: user.team_name } });
+        res.json({ token: issueToken(user), user: { id: user.id, full_name: user.full_name, email: user.email, role: user.role, team_id: user.team_id, team_name: user.team_name } 
+            
+    });
     } catch (error) { console.error(error); res.status(500).json({ message: "Could not sign in." }); }
 });
 
@@ -181,8 +184,13 @@ app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (r
             }
             if (action==="supplies") return res.json({rows:await listKitchenSupplies(pool,req.user.teamId)});
             if (action==="import") return res.json({counts:await importFitMeals(pool,req.user.teamId)});
+            if (action==="ingredientAdd") return res.json(await addIngredient(pool,req.user.teamId,req.user.sub,req.body.values||{}));
+            if (action==="ingredientArchive") return res.json(await archiveIngredient(pool,req.user.teamId,req.user.sub,req.body.id,req.body.reason));
+            if (action==="badStockList") return res.json({rows:await listBadStock(pool,req.user.teamId)});
+            if (action==="badStockAdd") return res.status(201).json(await recordBadStock(pool,req.user.teamId,req.user.sub,req.body.values||{}));
+            if (action==="supplyAdjust") return res.json(await adjustKitchenSupply(pool,req.user.teamId,req.user.sub,req.body.id,req.body.values||{}));
             return res.status(400).json({message:"Unknown register action."});
-        } catch { return res.status(500).json({message:"Could not load or import the FitMeals registers. Check that migrations through 014 have been applied."}); }
+        } catch (error) { return res.status(409).json({message:error.message||"Could not update the FitMeals registers."}); }
     }
     if (req.body?.dailyRegister !== undefined) return saveDailyRegister(pool,req.body.dailyRegister,req,res);
     const { specialId = "", itemName, category = "", storageLocation = "", unit = "kg", countUnit = "pieces", quantity = 0, countQuantity = 0, unitValue = 0, countUnitValue = 0, shopifyVariantId = "" } = req.body || {};
@@ -288,7 +296,9 @@ app.post("/api/inventory/:id/withdraw", authenticate, allow("chef"), async (req,
             if (req.body.kitchenAction==="updateDay")
                 return res.json(await updateKitchenDay(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values || {}));
             if (req.body.kitchenAction==="ingredientUsage")
-                return res.status(201).json(await recordIngredientUsage(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values || {}));
+                return res.status(201).json(await deductIngredient(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values || {}));
+            if (req.body.kitchenAction==="processSpoilage")
+                return res.json(await processBadStock(pool,req.user.teamId,req.user.sub,req.params.id));
             return res.status(400).json({message:"Unknown kitchen action."});
         } catch (error) {return res.status(409).json({message:error.message || "Could not save kitchen usage."});}
     }

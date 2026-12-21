@@ -142,7 +142,7 @@ BEGIN
         (113, 'Thyme', 'Seasoning'),
         (114, 'Crab', 'Seafood'),
         (115, 'Shrimps', 'Seafood'),
-        (116, 'Calamaii', 'Seafood'),
+        (116, 'Calamari', 'Seafood'),
         (117, 'Prawns', 'Seafood'),
         (118, 'Baracoda Fish', 'Seafood'),
         (119, 'Sniper Fish', 'Seafood'),
