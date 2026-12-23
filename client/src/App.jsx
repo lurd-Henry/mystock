@@ -19,7 +19,51 @@ export default function App() {
   const nav = useNavigate();
   const login = data => { setAuth(data); localStorage.setItem('mystock-auth', JSON.stringify(data)); nav(data.user.role==='chef'?'/kitchen':'/inventory'); };
   const logout = () => { localStorage.removeItem('mystock-auth'); setAuth(null); nav('/login'); };
-  return <Routes><Route path="/" element={<Home auth={auth}/>}/><Route path="/signup" element={auth ? <Navigate to="/inventory"/> : <TeamSignup onLogin={login}/>}/><Route path="/register" element={<Navigate to="/signup" replace/>}/><Route path="/login" element={auth ? <Navigate to={auth.user.role==='chef'?'/kitchen':'/inventory'}/> : <Login onLogin={login}/>}/><Route path="/me/register" element={auth ? <Navigate to="/inventory"/> : <StaffRegister onLogin={login}/>}/><Route path="/inventory" element={auth ? <Dashboard auth={auth} onLogout={logout}/> : <Navigate to="/login"/>}/><Route path="/kitchen" element={!auth?<Navigate to="/login"/>:auth.user.role==='chef'?<KitchenPage token={auth.token}/>:<Navigate to="/inventory"/>}/><Route path="*" element={<Navigate to="/"/>}/></Routes>;
+  
+return (
+  <Routes>
+    <Route path="/" element={<Home auth={auth} />} />
+
+    <Route
+      path="/signup"
+      element={auth ? <Navigate to="/inventory" replace /> : <TeamSignup onLogin={login} />}
+    />
+
+    <Route path="/register" element={<Navigate to="/signup" replace />} />
+
+    <Route
+      path="/login"
+      element={
+        auth
+          ? <Navigate to={auth.user.role === 'chef' ? '/kitchen' : '/inventory'} replace />
+          : <Login onLogin={login} />
+      }
+    />
+
+    <Route
+      path="/me/register"
+      element={auth ? <Navigate to="/inventory" replace /> : <StaffRegister onLogin={login} />}
+    />
+
+    <Route
+      path="/inventory"
+      element={auth ? <Dashboard auth={auth} onLogout={logout} /> : <Navigate to="/login" replace />}
+    />
+
+    <Route
+      path="/kitchen"
+      element={
+        !auth
+          ? <Navigate to="/login" replace />
+          : ['chef', 'admin'].includes(auth.user.role)
+            ? <KitchenPage token={auth.token} />
+            : <Navigate to="/inventory" replace />
+      }
+    />
+
+    <Route path="*" element={<Navigate to="/" replace />} />
+  </Routes>
+);
 }
 
 function KitchenPage({token}) {
