@@ -151,7 +151,7 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock}) {
     </form></Dialog>}
   </section>;
 }
-export function KitchenStock({ingredients,pending=[],recordUsage,processSpoilage,onChanged}) {
+export function KitchenStock({ingredients,pending=[],recordUsage,processSpoilage,onChanged,hideDeduction=false}) {
   const [id,setId]=useState(''),[quantity,setQuantity]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
   const request=useRef('');
   const selected=ingredients.find(i=>i.id===id);
@@ -166,12 +166,14 @@ export function KitchenStock({ingredients,pending=[],recordUsage,processSpoilage
     try{await processSpoilage(id);setMessage('Spoilage deducted.');await onChanged();}
     catch(e){setMessage(e.message);}finally{setBusy(false);}
   }
-  return <section className="fm-register"><h2>Kitchen ingredients</h2><p>Deduct available ingredients directly.</p>
+  return <section className="fm-register"><h2>Kitchen ingredients</h2>
+    {!hideDeduction&&<p>Deduct available ingredients directly.</p>}
+    <fieldset hidden={hideDeduction} disabled={hideDeduction}>
     <form className="fm-form" onSubmit={submit}><label>Ingredient<select required value={id} onChange={e=>{setId(e.target.value);request.current='';}}>
       <option value="">Select ingredient</option>{ingredients.filter(i=>i.stock_unit).map(i=><option key={i.id} value={i.id}>{i.name} · {amount(i.stock_quantity)} {i.stock_unit}</option>)}</select></label>
       <label>Quantity {selected?'('+selected.stock_unit+')':''}<input required type="number" min="0.001" step="0.001" max={selected?.stock_quantity} value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
       <button className="primary" disabled={busy||!selected}>Deduct ingredient</button></form>
-    <Feedback message={message}/>
+    </fieldset><Feedback message={message}/>
     <h3>Pending spoilage</h3>{!pending.length?<p>No pending spoilage.</p>:pending.map(r=><article className="kp-panel" key={r.id}>
       <b>{r.item_name}</b><p>{amount(r.quantity)} {r.unit} · {r.reason||'No reason supplied'}</p>
       <button className="primary" disabled={busy} onClick={()=>process(r.id)}>Confirm spoilage deduction</button></article>)}

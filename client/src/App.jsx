@@ -39,8 +39,10 @@ function KitchenPage({token}) {
     body:JSON.stringify({kitchenAction:'ingredientDailyUsage',values})}),[token]);
   const processSpoilage=useCallback(id=>api('/api/inventory/'+id+'/withdraw',{token,method:'POST',
     body:JSON.stringify({kitchenAction:'processSpoilage'})}),[token]);
+  const productionAction=useCallback((kitchenAction,values)=>api('/api/inventory/meal/withdraw',{token,method:'POST',
+    body:JSON.stringify({kitchenAction,values})}),[token]);
   return <KitchenPortal readDays={readDays} saveDay={saveDay} ingredients={ingredients} pending={pending}
-    recordUsage={recordUsage} saveIngredientDay={saveIngredientDay} processSpoilage={processSpoilage} onExit={()=>nav('/inventory')}/>;
+    recordUsage={recordUsage} saveIngredientDay={saveIngredientDay} processSpoilage={processSpoilage} productionAction={productionAction} onExit={()=>nav('/inventory')}/>;
 }
 
 function Login({onLogin,showSetup}){

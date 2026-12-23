@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ClipboardList, Edit3, Search, TriangleAlert, X } from 'lucide-react';
 import api from './api.js';
 import { downloadCsv, downloadPdf } from './report-downloads.js';
+import { downloadXlsx } from './xlsx-download.js';
 import { CategoryField, StorageField } from './InventoryFields.jsx';
 import { EditStockDetails } from './StockInventory.jsx';
 import './inventory-workflows.css';
@@ -237,6 +238,7 @@ export function DailyActivity({token,role,items,onChanged}) {
       <h2>{displayDate(date)}</h2>
       <div className="workflow-actions">
         <button className="secondary" disabled={busy||!!error||!data} onClick={()=>downloadCsv('daily-activity-'+date,headings,exportRows())}>Download CSV</button>
+        <button className="secondary" disabled={busy||!!error||!data} onClick={()=>downloadXlsx('daily-activity-'+date,headings,exportRows())}>Download XLSX</button>
         <button className="secondary" disabled={busy||!!error||!data} onClick={()=>downloadPdf('daily-activity-'+date,{title:'Daily Activity Log',restaurant:'MyStock',period:date+' '+zone,headings,rows:exportRows()})}>Download PDF</button>
       </div>
       <p className="workflow-muted">Movement totals for the selected date. Stock status cards reflect current inventory. Filters apply to activity totals.</p>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import api from './api.js';
 import { downloadCsv, downloadPdf } from './report-downloads.js';
+import { downloadXlsx } from './xlsx-download.js';
 
 const dateInZone=zone=>new Intl.DateTimeFormat('en-CA',{
   timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'
@@ -30,6 +31,7 @@ export default function DashboardActivity({token,restaurant}) {
       {rows.length===500&&<p>Downloads include the latest 500 matching entries.</p>}
       <div className="overview-actions">
         <button className="secondary" onClick={()=>downloadCsv('daily-inventory-'+date,headings,rows)}>Download CSV</button>
+        <button className="secondary" onClick={()=>downloadXlsx('daily-inventory-'+date,headings,rows)}>Download XLSX</button>
         <button className="secondary" onClick={()=>downloadPdf('daily-inventory-'+date,{title:'Daily inventory overview',restaurant,period:date,headings,rows})}>Download PDF</button>
       </div>
     </>}

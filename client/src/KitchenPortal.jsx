@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, ChartNoAxesColumn, ClipboardList, Clock3, Wheat } from 'lucide-react';
 import { KitchenStock } from './IngredientOperations.jsx';
+import MealProduction from './MealProduction.jsx';
+import { downloadCsv, downloadPdf } from './report-downloads.js';
+import { downloadXlsx } from './xlsx-download.js';
 import './kitchen-portal.css';
 
 const zone='Africa/Lagos';
@@ -25,6 +28,27 @@ function quantities(row) {
 function balance(row) {return Number(row.opening_portions)+Number(row.prepared_portions)-Number(row.used_portions);}
 const rounded=n=>Number(Number(n).toFixed(3));
 const measured=unit=>['kg','g','litres','ml'].includes(unit);
+function UsageDownloads({days,ingredients,production,start,end}) {
+  const headings=['Date','Item','Unit','Portion','Used','Remaining'];
+  const rows=[
+    ...ingredients.map(r=>[r.usage_date,r.item_name,r.unit,Number(r.portion),Number(r.used),Number(r.remaining)]),
+    ...days.map(r=>[r.usage_date,r.item_name,Number(r.weight)>0?r.weight_unit:r.count_unit,
+      Number(r.opening_portions)+Number(r.prepared_portions),Number(r.used_portions),balance(r)]),
+    ...(production?.history||[]).flatMap(h=>{
+      const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(h.produced_at));
+      const p=t=>parts.find(x=>x.type===t).value;
+      const date=p('year')+'-'+p('month')+'-'+p('day');
+      return date<start||date>end?[]:(h.consumption_snapshot||[]).filter(l=>l.kind==='inventory')
+        .map(l=>[date,l.name,l.unit,Number(l.quantity)+Number(l.remaining),l.quantity,l.remaining]);
+    })
+  ];
+  const name='kitchen-usage-'+start+(end!==start?'-to-'+end:'');
+  return <div className="kp-actions">
+    <button onClick={()=>downloadCsv(name,headings,rows)}>CSV</button>
+    <button onClick={()=>downloadXlsx(name,headings,rows)}>XLSX</button>
+    <button onClick={()=>downloadPdf(name,{title:'Kitchen Usage',restaurant:'MyStock',period:start+' to '+end,headings,rows})}>PDF</button>
+  </div>;
+}
 
 function IngredientDailyRow({row,editable,save}) {
   const [used,setUsed]=useState(String(Number(row.used))),[status,setStatus]=useState(''),[busy,setBusy]=useState(false);
@@ -150,11 +174,12 @@ function WeeklyTable({days,start,end}) {
 
 // readDays(start,end) returns {today,days}; saveDay(id,values) persists and returns the updated row.
 // Supply these adapters from the application's existing data layer.
-export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingredients=[],pending=[],recordUsage,processSpoilage,onExit}) {
+export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingredients=[],pending=[],recordUsage,processSpoilage,productionAction,onExit}) {
   const [now,setNow]=useState(()=>new Date()),[selected,setSelected]=useState(()=>lagosDate(new Date()));
   const [mode,setMode]=useState('daily'),[week,setWeek]=useState(()=>monday(lagosDate(new Date())));
   const [days,setDays]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0);
   const [ingredientDays,setIngredientDays]=useState([]);
+  const [production,setProduction]=useState(null);
   const today=lagosDate(now);
   const previousToday=useRef(today);
   useEffect(()=>{const timer=setInterval(()=>setNow(new Date()),1000);return()=>clearInterval(timer);},[]);
@@ -166,16 +191,16 @@ export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingred
   const end=mode==='weekly'?(shift(week,6)>today?today:shift(week,6)):selected;
   useEffect(()=>{
     let active=true;setLoading(true);setError('');setDays([]);setIngredientDays([]);
-    readDays(start,end).then(data=>{if(active){setDays(data.days||[]);setIngredientDays(data.ingredientDays||[]);}}).catch(e=>{if(active)setError(e.message);})
+    readDays(start,end).then(data=>{if(active){setDays(data.days||[]);setIngredientDays(data.ingredientDays||[]);setProduction(data.production);}}).catch(e=>{if(active)setError(e.message);})
       .finally(()=>{if(active)setLoading(false);});
     return()=>{active=false;};
   },[readDays,start,end,revision]);
   useEffect(()=>{
     let active=true;
-    const timer=setInterval(()=>readDays(start,end).then(data=>{if(active){setDays(data.days||[]);setIngredientDays(data.ingredientDays||[]);}}).catch(()=>{}),15000);
+    const timer=setInterval(()=>readDays(start,end).then(data=>{if(active){setDays(data.days||[]);setIngredientDays(data.ingredientDays||[]);setProduction(data.production);}}).catch(()=>{}),15000);
     return()=>{active=false;clearInterval(timer);};
   },[readDays,start,end]);
-  async function refresh(){const data=await readDays(start,end);setDays(data.days||[]);setIngredientDays(data.ingredientDays||[]);}
+  async function refresh(){const data=await readDays(start,end);setDays(data.days||[]);setIngredientDays(data.ingredientDays||[]);setProduction(data.production);}
   async function saveIngredient(id,values){await saveIngredientDay(id,values);await refresh();}
   async function save(id,values) {
     const result=await saveDay(id,values);
@@ -185,7 +210,7 @@ export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingred
   return <main className="kitchen-portal">
     <header className="kp-header"><b>MyStock <span>Kitchen</span></b>{onExit&&<button onClick={onExit}>Exit</button>}</header>
     <div className="kp-content">
-      {mode==='ingredients'?<KitchenStock ingredients={ingredients.filter(i=>Number(i.stock_quantity)>0)} pending={pending} recordUsage={recordUsage} processSpoilage={processSpoilage} onChanged={refresh}/>:mode==='daily'?<><section className="kp-intro"><small>KITCHEN USAGE</small>
+      {mode==='production'?<MealProduction data={production} action={productionAction} refresh={refresh}/>:mode==='ingredients'?<KitchenStock ingredients={ingredients.filter(i=>Number(i.stock_quantity)>0)} pending={pending} recordUsage={recordUsage} processSpoilage={processSpoilage} hideDeduction onChanged={refresh}/>:mode==='daily'?<><section className="kp-intro"><small>KITCHEN USAGE</small>
         <h1>{selected===today?'Today’s kitchen usage':'Daily kitchen usage'}</h1>
         <p>{label(selected,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</p>
         <p><Clock3 size={15}/> {now.toLocaleTimeString('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit'})} WAT</p></section>
@@ -198,16 +223,19 @@ export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingred
         <div className="kp-date"><button onClick={()=>setWeek(shift(week,-7))}>Previous week</button>
           <button disabled={week>=monday(today)} onClick={()=>setWeek(shift(week,7))}>Next week</button></div></section>}
       {error&&<p className="kp-notice" role="alert">{error}</p>}
+      {(mode==='daily'||mode==='weekly')&&!loading&&!error&&
+        <UsageDownloads days={days} ingredients={ingredientDays} production={production} start={start} end={end}/>}
       {mode==='daily'&&!loading&&ingredientDays.filter(row=>selected!==today||Number(row.remaining)>0).map(row=>
-        <IngredientDailyRow key={row.ingredient_id+row.usage_date} row={row} editable={selected===today} save={saveIngredient}/>)}
+        <IngredientDailyRow key={row.ingredient_id+row.usage_date} row={row} editable={false} save={saveIngredient}/>)}
       {mode==='weekly'&&!loading&&<IngredientWeek rows={ingredientDays}/>}
-      {mode==='ingredients'?null:loading?<p>Loading usage…</p>:mode==='weekly'?<WeeklyTable days={days} start={start} end={end}/>:
+      {mode==='ingredients'||mode==='production'?null:loading?<p>Loading usage…</p>:mode==='weekly'?<WeeklyTable days={days} start={start} end={end}/>:
         !days.length?(!ingredientDays.some(row=>selected!==today||Number(row.remaining)>0)&&<p className="kp-panel">No kitchen usage recorded for this date.</p>):
-        days.map(row=><UsageRow key={row.id} row={row} editable={selected===today} save={save}/>)}
+        days.map(row=><UsageRow key={row.id} row={row} editable={false} save={save}/>)}
     </div>
     <nav className="kp-nav"><button className={mode==='daily'&&selected===today?'active':''} onClick={goToday}><CalendarDays size={20}/>Today</button>
       <button className={mode==='daily'&&selected!==today?'active':''} onClick={()=>setMode('daily')}><ClipboardList size={20}/>Daily</button>
       <button className={mode==='weekly'?'active':''} onClick={()=>{setWeek(monday(today));setMode('weekly');}}><ChartNoAxesColumn size={20}/>Weekly</button>
-      <button className={mode==='ingredients'?'active':''} onClick={()=>setMode('ingredients')}><Wheat size={20}/>Ingredients</button></nav>
+      <button className={mode==='ingredients'?'active':''} onClick={()=>setMode('ingredients')}><Wheat size={20}/>Ingredients</button>
+      <button className={mode==='production'?'active':''} onClick={()=>setMode('production')}><ClipboardList size={20}/>Production</button></nav>
   </main>;
 }
