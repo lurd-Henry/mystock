@@ -13,6 +13,7 @@ import { createDailySupplyRouter, createDailyPurchaseRouter, saveDailyRegister }
 import { listIngredients, listKitchenSupplies, listKitchenIngredients, importFitMeals } from "./fitmeals-registers.js";
 import { readKitchenDays, updateKitchenDay } from "./kitchen-ledger.js";
 import { addIngredient, archiveIngredient, deductIngredient, recordBadStock, processBadStock, listBadStock, adjustKitchenSupply, setIngredientDailyUsage, restockIngredient } from "./ingredient-management.js";
+import { addMeal, recordMealProduction } from "./meal-production.js";
 
 import pool from "./config/db.js";
 
@@ -305,17 +306,22 @@ app.post("/api/inventory/:id/receive", authenticate, allow("inventory_supervisor
 app.post("/api/inventory/:id/withdraw", authenticate, allow("chef"), async (req, res) => {
     if (req.body?.kitchenAction) {
         try {
+            if (req.body.kitchenAction==="addMeal")
+                return res.json(await addMeal(pool,req.user.teamId,req.body.values?.name));
+            if (req.body.kitchenAction==="mealProduction")
+                return res.json(await recordMealProduction(pool,req.user.teamId,req.user.sub,req.body.values||{}));
             if (req.body.kitchenAction==="updateDay")
-                return res.json(await updateKitchenDay(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values || {}));
+                return res.status(409).json({message:"Record meal production to account for ingredient use."});
             if (req.body.kitchenAction==="ingredientUsage")
-                return res.status(201).json(await deductIngredient(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values || {}));
+                return res.status(409).json({message:"Record meal production to deduct ingredients."});
             if (req.body.kitchenAction==="ingredientDailyUsage")
-                return res.json(await setIngredientDailyUsage(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values || {}));
+                return res.status(409).json({message:"Record meal production to deduct ingredients."});
             if (req.body.kitchenAction==="processSpoilage")
                 return res.json(await processBadStock(pool,req.user.teamId,req.user.sub,req.params.id));
             return res.status(400).json({message:"Unknown kitchen action."});
         } catch (error) {return res.status(409).json({message:error.message || "Could not save kitchen usage."});}
     }
+    return res.status(409).json({message:"Record meal production to deduct stock."});
     const amount = Number(req.body?.amount || 0), countAmount = Number(req.body?.countAmount || 0);
     if (!Number.isFinite(amount) || amount < 0 || !Number.isFinite(countAmount) || !Number.isInteger(countAmount) || countAmount < 0 || (amount === 0 && countAmount === 0)) return res.status(400).json({ message: "Enter a positive amount by weight or a whole count amount, or both." });
     const client = await pool.connect();

@@ -46,6 +46,7 @@ async function syncSources(db,teamId,today) {
       t.performed_by,t.created_at,(t.created_at AT TIME ZONE 'Africa/Lagos')::date
     FROM inventory_transactions t JOIN inventory_items i ON i.id=t.item_id
     WHERE i.team_id=$1 AND i.archived_at IS NULL AND t.transaction_type IN ('stock_withdrawn','supervisor_deduction')
+      AND COALESCE(t.notes,'') NOT LIKE 'Meal production %'
       AND (t.created_at AT TIME ZONE 'Africa/Lagos')::date <= $2::date
       AND NOT EXISTS (SELECT 1 FROM inventory_transactions r WHERE r.reverses_transaction_id=t.id)
     ON CONFLICT (transaction_id) DO NOTHING`,[teamId,today]);
