@@ -64,6 +64,13 @@ export async function recordMealProduction(pool,team,actor,input) {
       const item=(await db.query('SELECT * FROM '+table+' WHERE id=$1 AND team_id=$2 AND archived_at IS NULL FOR UPDATE',[l.id,team])).rows[0];
       if(!item||item.physically_unavailable)throw new Error('Stock item is unavailable.');
       const ingredient=l.kind==='ingredient';
+      if(ingredient&&input.expectedDailyUsed!=null){
+        const current=Number((await db.query(`SELECT COALESCE(SUM(quantity_used),0) AS used FROM kitchen_ingredient_usage
+          WHERE ingredient_id=$1 AND usage_date=(clock_timestamp() AT TIME ZONE 'Africa/Lagos')::date
+          AND unit_used=$2 AND spoilage_id IS NULL`,[l.id,item.stock_unit])).rows[0].used);
+        if(Math.abs(current-Number(input.expectedDailyUsed))>0.000001)
+          throw new Error('Today’s usage changed. Refresh before saving.');
+      }
       const unit=ingredient?item.stock_unit:
         (l.stockUnit===item.count_unit&&Number(item.count_quantity)>0?item.count_unit:item.unit);
       const count=!ingredient&&unit===item.count_unit&&Number(item.count_quantity)>0;
