@@ -104,30 +104,78 @@ function IngredientWeek({rows}) {
     </details>)}</section>;
 }
 
-function UsageRow({row,editable,save}) {
+function UsageRow({row,editable,save,production,availableRows=[]}) {
   const total=Number(row.opening_portions)+Number(row.prepared_portions);
   const [portion,setPortion]=useState(String(total)),[used,setUsed]=useState(String(row.used_portions));
   const [status,setStatus]=useState(''),[busy,setBusy]=useState(false),[expanded,setExpanded]=useState(false);
+  const [dialog,setDialog]=useState(false),[mealId,setMeal]=useState(''),[chefId,setChef]=useState('');
+  const [servings,setServings]=useState('1'),[notes,setNotes]=useState(''),[search,setSearch]=useState('');
+  const [extras,setExtras]=useState([]),[extraId,setExtraId]=useState('');
+  const reference=useRef('');
   useEffect(()=>{setPortion(String(total));setUsed(String(row.used_portions));},[total,row.used_portions,row.version]);
   const precise=v=>Number.isFinite(Number(v))&&Math.abs(Number(v)*1000-Math.round(Number(v)*1000))<0.0001;
   const valid=portion!==''&&used!==''&&precise(portion)&&precise(used)&&
     Number(portion)>=Number(row.opening_portions)&&Number(used)>=0&&Number(used)<=Number(portion);
   async function submit() {
     if(!valid){setStatus('Used must be between zero and the total portions.');return;}
+    if(Number(used)<Number(row.used_portions)){setStatus('Recorded usage cannot be reduced.');return;}
+    if(Number(used)>Number(row.used_portions)){setDialog(true);return;}
     setBusy(true);setStatus('Saving…');
     try {await save(row.id,{total:Number(portion),used:Number(used),version:row.version});setStatus('Saved');}
     catch(e){setStatus(e.message||'Could not save.');}
     finally {setBusy(false);}
   }
+  async function confirmUsage() {
+    if(!mealId||!chefId||busy||extras.some(e=>!Number.isFinite(Number(e.quantity))||Number(e.quantity)<=0))return;
+    if(!reference.current)reference.current=crypto.randomUUID();
+    setBusy(true);setStatus('');
+    try{
+      await save(row.id,{total:Number(portion),used:Number(used),version:row.version,
+        mealId,chefId,servings:Number(servings),notes,requestId:reference.current,
+        extras:extras.map(e=>({dayId:e.id,version:e.version,quantity:Number(e.quantity)}))});
+      reference.current='';setExtras([]);setExtraId('');setDialog(false);setStatus('Saved');
+    }catch(e){setStatus(e.message||'Could not save.');}finally{setBusy(false);}
+  }
   return <article className="kp-row">
     <div className="kp-row-heading"><div><b>{row.item_name}</b><small>{quantities(row)}</small></div>
       {row.carried_forward&&<span className="kp-tag">Carried forward</span>}</div>
+    <details className="kp-details-button"><summary>Received</summary>
+      <p>Received {quantities(row)} on {label(row.received_date)}</p>
+      <p>Portions {total} · Used {row.used_portions} · Remaining {balance(row)}</p>
+    </details>
     <div className="kp-cells">
       <label>Portion{editable?<input aria-label={'Portion for '+row.item_name} type="number" min={row.opening_portions} step={Number(row.weight)>0?'0.001':'1'} value={portion} onChange={e=>{setPortion(e.target.value);setStatus('');}}/>:<strong>{total}</strong>}</label>
       <label>Amount used{editable?<input aria-label={'Amount used for '+row.item_name} type="number" min="0" step={Number(row.weight)>0?'0.001':'1'} value={used} onChange={e=>{setUsed(e.target.value);setStatus('');}}/>:<strong>{row.used_portions}</strong>}</label>
       <div>Remaining<strong>{valid?Number(portion)-Number(used):'—'}</strong></div>
     </div>
     {editable&&<div className="kp-actions"><button className="primary" disabled={busy||!valid} onClick={submit}>Save</button><span role="status">{status}</span></div>}
+    {dialog&&<div className="kp-modal-backdrop"><div className="kp-panel kp-usage-dialog" role="dialog" aria-modal="true" aria-label="Link usage to a meal">
+      <h3>Link usage to a meal</h3><p>{row.item_name} · {rounded(Number(used)-Number(row.used_portions))} portions used</p>
+      <label>Search meals<input value={search} onChange={e=>setSearch(e.target.value)}/></label>
+      <label>Meal<select value={mealId} onChange={e=>setMeal(e.target.value)}><option value="">Select meal</option>
+        {(production?.meals||[]).filter(m=>m.id===mealId||m.name.toLowerCase().includes(search.toLowerCase())).map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+      <label>Chef responsible<select value={chefId} onChange={e=>setChef(e.target.value)}><option value="">Select chef</option>
+        {(production?.chefs||[]).map(c=><option key={c.id} value={c.id}>{c.full_name}</option>)}</select></label>
+      <label>Servings prepared<input type="number" min="1" step="1" value={servings} onChange={e=>setServings(e.target.value)}/></label>
+      <label>Notes<input maxLength={1000} value={notes} onChange={e=>setNotes(e.target.value)}/></label>
+      <p>{extras.length+1} of 30 items</p>
+      {extras.map((e,i)=><div className="kp-panel" key={e.id}><b>{e.item_name}</b>
+        <label>Portions used<input type="number" min="0.001" step="0.001" max={e.available} value={e.quantity}
+          onChange={event=>setExtras(old=>old.map((x,j)=>j===i?{...x,quantity:event.target.value}:x))}/></label>
+        <button onClick={()=>setExtras(old=>old.filter((_,j)=>j!==i))}>Remove</button></div>)}
+      {extras.length<29&&<><label>Another received item<select value={extraId} onChange={e=>setExtraId(e.target.value)}>
+        <option value="">Select item</option>{availableRows.filter(r=>r.id!==row.id&&!extras.some(e=>e.id===r.id)&&balance(r)>0)
+          .map(r=><option key={r.id} value={r.id}>{r.item_name} · {balance(r)} portions available</option>)}</select></label>
+        <button disabled={!extraId} onClick={()=>{
+          const item=availableRows.find(r=>r.id===extraId);
+          if(item)setExtras(old=>[...old,{id:item.id,version:item.version,item_name:item.item_name,available:balance(item),quantity:''}]);
+          setExtraId('');
+        }}>Add ingredient</button></>}
+      <div className="kp-actions"><button className="primary" disabled={busy||!mealId||!chefId||!Number.isSafeInteger(Number(servings))||Number(servings)<1||
+        extras.some(e=>!Number.isFinite(Number(e.quantity))||Number(e.quantity)<=0||Number(e.quantity)>e.available)}
+        onClick={confirmUsage}>Confirm usage</button><button disabled={busy} onClick={()=>setDialog(false)}>Cancel</button>
+        <span role="status">{status}</span></div>
+    </div></div>}
     <button className="kp-details-button" onClick={()=>setExpanded(!expanded)} aria-expanded={expanded}>{expanded?'Hide details':'Item details'}</button>
     {expanded&&<div className="kp-details"><span>Received by {row.received_name||'Not recorded'}</span>
       <span>Recorded by {row.recorded_name||'Not recorded'}</span><span>Received {new Date(row.received_at).toLocaleString('en-GB',{timeZone:zone})} WAT</span>
@@ -174,7 +222,7 @@ function WeeklyTable({days,start,end}) {
 
 // readDays(start,end) returns {today,days}; saveDay(id,values) persists and returns the updated row.
 // Supply these adapters from the application's existing data layer.
-export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingredients=[],pending=[],recordUsage,processSpoilage,productionAction,onExit}) {
+export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingredients=[],pending=[],recordUsage,processSpoilage,productionAction,receivedAction,onExit}) {
   const [now,setNow]=useState(()=>new Date()),[selected,setSelected]=useState(()=>lagosDate(new Date()));
   const [mode,setMode]=useState('daily'),[week,setWeek]=useState(()=>monday(lagosDate(new Date())));
   const [days,setDays]=useState([]),[error,setError]=useState(''),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0);
@@ -202,6 +250,7 @@ export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingred
   },[readDays,start,end]);
   async function refresh(){const data=await readDays(start,end);setDays(data.days||[]);setIngredientDays(data.ingredientDays||[]);setProduction(data.production);}
   async function saveIngredient(id,values){await saveIngredientDay(id,values);await refresh();}
+  async function saveReceived(id,values){await receivedAction(id,values);await refresh();}
   async function save(id,values) {
     const result=await saveDay(id,values);
     setDays(rows=>rows.map(r=>r.id===id?{...r,...result}:r));
@@ -230,7 +279,7 @@ export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingred
       {mode==='weekly'&&!loading&&<IngredientWeek rows={ingredientDays}/>}
       {mode==='ingredients'||mode==='production'?null:loading?<p>Loading usage…</p>:mode==='weekly'?<WeeklyTable days={days} start={start} end={end}/>:
         !days.length?(!ingredientDays.some(row=>selected!==today||Number(row.remaining)>0)&&<p className="kp-panel">No kitchen usage recorded for this date.</p>):
-        days.map(row=><UsageRow key={row.id} row={row} editable={false} save={save}/>)}
+        days.map(row=><UsageRow key={row.id} row={row} editable={selected===today} save={saveReceived} production={production} availableRows={days}/>)}
     </div>
     <nav className="kp-nav"><button className={mode==='daily'&&selected===today?'active':''} onClick={goToday}><CalendarDays size={20}/>Today</button>
       <button className={mode==='daily'&&selected!==today?'active':''} onClick={()=>setMode('daily')}><ClipboardList size={20}/>Daily</button>

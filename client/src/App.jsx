@@ -19,7 +19,6 @@ export default function App() {
   const nav = useNavigate();
   const login = data => { setAuth(data); localStorage.setItem('mystock-auth', JSON.stringify(data)); nav(data.user.role==='chef'?'/kitchen':'/inventory'); };
   const logout = () => { localStorage.removeItem('mystock-auth'); setAuth(null); nav('/login'); };
-  
 return (
   <Routes>
     <Route path="/" element={<Home auth={auth} />} />
@@ -64,7 +63,6 @@ return (
     <Route path="*" element={<Navigate to="/" replace />} />
   </Routes>
 );
-}
 
 function KitchenPage({token}) {
   const nav=useNavigate();
@@ -85,8 +83,10 @@ function KitchenPage({token}) {
     body:JSON.stringify({kitchenAction:'processSpoilage'})}),[token]);
   const productionAction=useCallback((kitchenAction,values)=>api('/api/inventory/meal/withdraw',{token,method:'POST',
     body:JSON.stringify({kitchenAction,values})}),[token]);
+  const receivedAction=useCallback((id,values)=>api('/api/inventory/'+id+'/withdraw',{token,method:'POST',
+    body:JSON.stringify({kitchenAction:'receivedUsage',values})}),[token]);
   return <KitchenPortal readDays={readDays} saveDay={saveDay} ingredients={ingredients} pending={pending}
-    recordUsage={recordUsage} saveIngredientDay={saveIngredientDay} processSpoilage={processSpoilage} productionAction={productionAction} onExit={()=>nav('/inventory')}/>;
+    recordUsage={recordUsage} saveIngredientDay={saveIngredientDay} processSpoilage={processSpoilage} productionAction={productionAction} receivedAction={receivedAction} onExit={()=>nav('/inventory')}/>;
 }
 
 function Login({onLogin,showSetup}){

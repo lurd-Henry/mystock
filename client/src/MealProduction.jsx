@@ -3,12 +3,17 @@ import { downloadCsv, downloadPdf } from './report-downloads.js';
 import { downloadXlsx } from './xlsx-download.js';
 
 export default function MealProduction({data,action,refresh}) {
-  const [tab,setTab]=useState('record'),[mealId,setMeal]=useState(''),[chefId,setChef]=useState('');
+  const [tab,setTab]=useState('history'),[mealId,setMeal]=useState(''),[chefId,setChef]=useState('');
   const [servings,setServings]=useState(''),[notes,setNotes]=useState(''),[lines,setLines]=useState([]);
   const [search,setSearch]=useState(''),[chefSearch,setChefSearch]=useState(''),[newMeal,setNewMeal]=useState(''),[adding,setAdding]=useState(false);
   const [picker,setPicker]=useState(false),[period,setPeriod]=useState('daily');
   const [confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
-  const [opened,setOpened]=useState(''),[filter,setFilter]=useState(''),[date,setDate]=useState('');
+  const [opened,setOpened]=useState(''),[filter,setFilter]=useState('');
+  const [date,setDate]=useState(()=>{
+    const p=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Lagos',year:'numeric',month:'2-digit',day:'2-digit'})
+      .formatToParts(new Date()).map(x=>[x.type,x.value]));
+    return p.year+'-'+p.month+'-'+p.day;
+  });
   const request=useRef(''), lock=useRef(false);
   const stocks=useMemo(()=>[
     ...(data?.ingredients||[]).map(i=>({kind:'ingredient',id:i.id,name:i.name,quantity:i.stock_quantity,unit:i.stock_unit})),
