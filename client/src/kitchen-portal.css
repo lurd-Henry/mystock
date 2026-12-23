@@ -17,6 +17,12 @@
 .kp-row, .kp-panel { background:#fff; border:1px solid #dedeea; border-radius:12px; padding:14px; min-width:0; }
 .kp-modal-backdrop { position:fixed; inset:0; z-index:30; background:#20203888; display:grid; place-items:center; padding:16px; }
 .kp-usage-dialog { width:min(100%,480px); max-height:90dvh; overflow:auto; display:grid; gap:10px; }
+.kp-meal-card { margin-top:14px; }
+.kp-meal-card h3,.kp-meal-card h4 { margin:8px 0; }
+.kp-meal-card p { margin:5px 0; color:#5e6178; }
+.kp-meal-table { overflow-x:auto; }
+.kp-meal-table table { width:100%; border-collapse:collapse; text-align:left; }
+.kp-meal-table th,.kp-meal-table td { padding:9px 8px; border-bottom:1px solid #dedeea; }
 .kp-ingredient-row { display:block !important; }
 .kp-ingredient-row .kp-row-heading { margin-bottom:12px; }
 .kp-row-heading { display:flex; justify-content:space-between; align-items:start; gap:8px; margin-bottom:12px; }

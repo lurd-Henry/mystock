@@ -259,8 +259,8 @@ export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingred
   return <main className="kitchen-portal">
     <header className="kp-header"><b>MyStock <span>Kitchen</span></b>{onExit&&<button onClick={onExit}>Exit</button>}</header>
     <div className="kp-content">
-      {mode==='production'?<MealProduction data={production} action={productionAction} refresh={refresh}/>:mode==='ingredients'?<KitchenStock ingredients={ingredients.filter(i=>Number(i.stock_quantity)>0)} pending={pending} recordUsage={recordUsage} processSpoilage={processSpoilage} hideDeduction onChanged={refresh}/>:mode==='daily'?<><section className="kp-intro"><small>KITCHEN USAGE</small>
-        <h1>{selected===today?'Today’s kitchen usage':'Daily kitchen usage'}</h1>
+      {mode==='production'?<MealProduction data={production} action={productionAction} refresh={refresh}/>:mode==='ingredients'?<KitchenStock ingredients={ingredients.filter(i=>Number(i.stock_quantity)>0)} pending={pending} recordUsage={recordUsage} processSpoilage={processSpoilage} hideDeduction onChanged={refresh}/>:mode==='daily'||mode==='received'?<><section className="kp-intro"><small>KITCHEN USAGE</small>
+        <h1>{mode==='received'?'Received stock':selected===today?'Today’s kitchen usage':'Daily kitchen usage'}</h1>
         <p>{label(selected,{weekday:'long',day:'numeric',month:'long',year:'numeric'})}</p>
         <p><Clock3 size={15}/> {now.toLocaleTimeString('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit'})} WAT</p></section>
         <div className="kp-date"><button onClick={()=>setSelected(shift(selected,-1))}>Previous</button>
@@ -272,19 +272,20 @@ export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingred
         <div className="kp-date"><button onClick={()=>setWeek(shift(week,-7))}>Previous week</button>
           <button disabled={week>=monday(today)} onClick={()=>setWeek(shift(week,7))}>Next week</button></div></section>}
       {error&&<p className="kp-notice" role="alert">{error}</p>}
-      {(mode==='daily'||mode==='weekly')&&!loading&&!error&&
-        <UsageDownloads days={days} ingredients={ingredientDays} production={production} start={start} end={end}/>}
+      {(mode==='daily'||mode==='weekly'||mode==='received')&&!loading&&!error&&
+        <UsageDownloads days={days} ingredients={mode==='received'?[]:ingredientDays} production={mode==='received'?null:production} start={start} end={end}/>}
       {mode==='daily'&&!loading&&ingredientDays.filter(row=>selected!==today||Number(row.remaining)>0).map(row=>
         <IngredientDailyRow key={row.ingredient_id+row.usage_date} row={row} editable={false} save={saveIngredient}/>)}
       {mode==='weekly'&&!loading&&<IngredientWeek rows={ingredientDays}/>}
       {mode==='ingredients'||mode==='production'?null:loading?<p>Loading usage…</p>:mode==='weekly'?<WeeklyTable days={days} start={start} end={end}/>:
-        !days.length?(!ingredientDays.some(row=>selected!==today||Number(row.remaining)>0)&&<p className="kp-panel">No kitchen usage recorded for this date.</p>):
+        !days.length?((mode==='received'||!ingredientDays.some(row=>selected!==today||Number(row.remaining)>0))&&<p className="kp-panel">No kitchen usage recorded for this date.</p>):
         days.map(row=><UsageRow key={row.id} row={row} editable={selected===today} save={saveReceived} production={production} availableRows={days}/>)}
     </div>
     <nav className="kp-nav"><button className={mode==='daily'&&selected===today?'active':''} onClick={goToday}><CalendarDays size={20}/>Today</button>
       <button className={mode==='daily'&&selected!==today?'active':''} onClick={()=>setMode('daily')}><ClipboardList size={20}/>Daily</button>
       <button className={mode==='weekly'?'active':''} onClick={()=>{setWeek(monday(today));setMode('weekly');}}><ChartNoAxesColumn size={20}/>Weekly</button>
       <button className={mode==='ingredients'?'active':''} onClick={()=>setMode('ingredients')}><Wheat size={20}/>Ingredients</button>
+      <button className={mode==='received'?'active':''} onClick={()=>{setSelected(today);setMode('received');}}><ClipboardList size={20}/>Received</button>
       <button className={mode==='production'?'active':''} onClick={()=>setMode('production')}><ClipboardList size={20}/>Production</button></nav>
   </main>;
 }

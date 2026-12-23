@@ -8,7 +8,7 @@ export default function MealProduction({data,action,refresh}) {
   const [search,setSearch]=useState(''),[chefSearch,setChefSearch]=useState(''),[newMeal,setNewMeal]=useState(''),[adding,setAdding]=useState(false);
   const [picker,setPicker]=useState(false),[period,setPeriod]=useState('daily');
   const [confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[error,setError]=useState('');
-  const [opened,setOpened]=useState(''),[filter,setFilter]=useState('');
+  const [filter,setFilter]=useState('');
   const [date,setDate]=useState(()=>{
     const p=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Lagos',year:'numeric',month:'2-digit',day:'2-digit'})
       .formatToParts(new Date()).map(x=>[x.type,x.value]));
@@ -48,7 +48,7 @@ export default function MealProduction({data,action,refresh}) {
       const result=await action('mealProduction',{mealId,chefId,servings:Number(servings),notes,requestId:request.current,
         lines:selected.map(l=>({kind:l.stock.kind,id:l.stock.id,quantity:Number(l.quantity),unit:l.unit,stockUnit:l.stock.unit}))});
       setMessage('Production recorded. Reference '+result.id);setLines([]);setServings('');setNotes('');
-      setConfirm(false);request.current='';await refresh();
+      setConfirm(false);setTab('history');setFilter('');setPeriod('daily');request.current='';await refresh();
     }catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}
   }
   const history=(data?.history||[]).filter(h=>{
@@ -73,8 +73,8 @@ export default function MealProduction({data,action,refresh}) {
   if(!data)return <p>Loading meal production.</p>;
   return <section className="kp-panel">
     <h2>Meal Production / Ingredient Usage</h2>
-    <div className="kp-actions"><button onClick={()=>setTab('record')}>Record production</button>
-      <button onClick={()=>setTab('history')}>Production history</button></div>
+    <div className="kp-actions"><button className="primary" onClick={()=>{setTab('record');setMessage('');setError('');}}>Add a meal</button>
+      {tab==='record'&&<button onClick={()=>setTab('history')}>Back to meal list</button>}</div>
     {error&&<p role="alert" className="error">{error}</p>}{message&&<p role="status">{message}</p>}
     {tab==='record'?<>
       <label>Search meals<input value={filter} onChange={e=>setFilter(e.target.value)}/></label>
@@ -119,11 +119,18 @@ export default function MealProduction({data,action,refresh}) {
         <button onClick={()=>downloadPdf('meal-production',{title:'Meal Production History',restaurant:'MyStock',period:period+' '+(date||'all loaded dates'),headings,rows:exportRows})}>PDF</button>
       </div>
       {!history.length&&<p>No production records found.</p>}
-      {history.map(h=><details key={h.id} open={opened===h.id} onToggle={e=>setOpened(e.currentTarget.open?h.id:'')}>
-        <summary>{h.meal_name||h.recipe_snapshot?.food_name} · {h.chef_name||'Recorded chef'} · {h.servings} servings</summary>
-        <p>Reference {h.id} · {new Date(h.produced_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'})} WAT</p>
-        <p>{h.notes}</p>{(h.consumption_snapshot||[]).map(l=><p key={l.id||l.name}>{l.name} · {l.quantity} {l.unit} · Remaining {l.remaining??'—'} {l.unit}</p>)}
-      </details>)}
+      {history.map(h=><article className="kp-panel kp-meal-card" key={h.id}>
+        <h3>{h.meal_name||h.recipe_snapshot?.food_name||h.recipe_snapshot?.meal||'Meal'}</h3>
+        <p>Chef {h.chef_name||'Recorded chef'} · {h.servings} servings</p>
+        <p>{new Date(h.produced_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'})} WAT</p>
+        <h4>Ingredients used</h4>
+        <div className="kp-meal-table"><table><thead><tr><th>Ingredient</th><th>Used</th><th>Remaining</th></tr></thead>
+          <tbody>{(h.consumption_snapshot||[]).map((l,i)=><tr key={l.dayId||l.id||i}>
+            <td>{l.name}</td><td>{l.quantity} {l.unit}</td><td>{l.remaining==null?'—':l.remaining+' '+l.unit}</td>
+          </tr>)}</tbody></table></div>
+        {h.notes&&<p>Notes {h.notes}</p>}
+        <details><summary>Production reference</summary>{h.id}</details>
+      </article>)}
     </>}
   </section>;
 }
