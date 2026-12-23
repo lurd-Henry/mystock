@@ -100,7 +100,7 @@ export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd
       <div className="workspace workspace-select"><span className="workspace-icon"><HomeIcon size={17}/></span><span><b>{auth.user.team_name || 'Restaurant'}</b><small>Restaurant workspace</small></span><ChevronDown size={15}/></div>
       <div className="side-label">WORKSPACE</div>
       <nav>{nav.map(([key, label, Icon]) => <button key={key} className={'nav ' + (page === key ? 'active' : '')} onClick={() => go(key)}><Icon size={18}/><span>{label}</span></button>)}
-        {auth.user.role==='chef' || auth.user.role==='admin' &&<Link className="nav" to="/kitchen" onClick={()=>setSidebarOpen(false)}><ClipboardList size={18}/><span>Kitchen portal</span></Link>}
+        {auth.user.role==='chef' || auth.user.role==='admin' &&<Link className="nav" to="/kitchen"><ClipboardList size={18}/><span>Kitchen portal</span></Link>}
         {(supervisor || auth.user.role === 'admin') && <button className="nav" onClick={()=>{setSidebarOpen(false);onInvite();}}><Users size={18}/><span>Team</span></button>}
       </nav>
       <div className="sidebar-space"/>
