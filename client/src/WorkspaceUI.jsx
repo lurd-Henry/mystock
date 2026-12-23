@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import DashboardActivity from './DashboardActivity.jsx';
 import { ArrowDownLeft, ArrowRight, BarChart3, Bell, Boxes, CalendarDays, Check, ChevronDown, ClipboardList, Home as HomeIcon, LayoutGrid, LogOut, Menu, Package, Plus, Search, ShoppingBag, TriangleAlert, Users, Wallet, Wrench, X } from 'lucide-react';
 
 export function Brand() {
@@ -144,6 +145,7 @@ export function Overview({auth, items, loading, onAdd, onInventory}) {
       {low.length ? <div className="attention-list">{low.slice(0,6).map(x => <button key={x.id} onClick={onInventory}><span className={'metric-icon ' + (x.stock_status === 'Out of Stock' ? 'pink' : 'orange')}><TriangleAlert size={16}/></span><span><b>{x.item_name}</b><small>{x.category || 'Uncategorized'} · {Number(x.quantity)} {x.unit || 'kg'}</small></span><em className={x.stock_status === 'Out of Stock' ? 'out' : ''}>{x.stock_status}</em></button>)}</div> : <div className="overview-empty"><Check size={18}/> {loading ? 'Loading alerts…' : 'No items need attention.'}</div>}
       <button className="panel-link" onClick={onInventory}>View all inventory <ArrowRight size={15}/></button>
     </section></div>
+    <DashboardActivity token={auth.token} restaurant={auth.user.team_name||'MyStock'}/>
   </div>;
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ClipboardList, Edit3, Search, TriangleAlert, X } from 'lucide-react';
 import api from './api.js';
+import { downloadCsv, downloadPdf } from './report-downloads.js';
 import { CategoryField, StorageField } from './InventoryFields.jsx';
 import { EditStockDetails } from './StockInventory.jsx';
 import './inventory-workflows.css';
@@ -223,12 +224,21 @@ export function DailyActivity({token,role,items,onChanged}) {
     }catch(err){setError(err.message);}finally{setSaving(false);}
   }
   const time=value=>new Date(value).toLocaleTimeString('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const headings=['Time','Activity','Item','Weight','Weight unit','Count','Count unit','Recorded by','Received by'];
+  const exportRows=()=> (data?.activities||[]).map(a=>[
+    time(a.created_at),labels[a.type]||a.type,a.item_name,a.quantity||0,a.unit||'',
+    a.count_quantity||0,a.count_unit||'',a.recorded_name||'',a.received_name||''
+  ]);
   return <div className="content workflow-page"><div className="page-title"><div><div className="kicker">INVENTORY MONITORING</div><h1>Daily Activity Log</h1><p>{displayDate(today)} · {zone}</p></div></div>
     <section className="workflow-panel"><div className="workflow-date"><button className="secondary" onClick={()=>changeDate(shiftDate(date,-1))}><ArrowLeft size={15}/> Previous</button>
       <input type="date" aria-label="Reporting date" value={date} onChange={e=>e.target.value&&changeDate(e.target.value)}/>
       <button className="secondary" onClick={()=>changeDate(shiftDate(date,1))}>Next <ArrowRight size={15}/></button>
       <button className="secondary" onClick={()=>changeDate(shiftDate(today,-1))}>Yesterday</button><button className="secondary" onClick={()=>changeDate(today)}>Today</button></div>
       <h2>{displayDate(date)}</h2>
+      <div className="workflow-actions">
+        <button className="secondary" disabled={busy||!!error||!data} onClick={()=>downloadCsv('daily-activity-'+date,headings,exportRows())}>Download CSV</button>
+        <button className="secondary" disabled={busy||!!error||!data} onClick={()=>downloadPdf('daily-activity-'+date,{title:'Daily Activity Log',restaurant:'MyStock',period:date+' '+zone,headings,rows:exportRows()})}>Download PDF</button>
+      </div>
       <p className="workflow-muted">Movement totals for the selected date. Stock status cards reflect current inventory. Filters apply to activity totals.</p>
       <div className="activity-stats">{cards.map(([label,value])=><article key={label}><small>{label}</small><b>{busy?'…':value}</b></article>)}</div>
     </section>
