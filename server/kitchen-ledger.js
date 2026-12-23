@@ -113,6 +113,69 @@ export async function updateKitchenDay(pool,teamId,actorId,dayId,{total,used,ver
   });
 }
 
+// Stock was already transferred to the kitchen. Record meal usage of its
+// portions without deducting the original inventory a second time.
+export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
+  const {total,used,version,mealId,chefId,servings,requestId,extras=[]}=input;
+  if(!Array.isArray(extras)||extras.length>29)throw new Error('A meal can include up to 30 items.');
+  return withLedger(pool,teamId,async(db,today)=>{
+    const prior=requestId?(await db.query(
+      'SELECT * FROM food_production_records WHERE team_id=$1 AND request_id=$2',[teamId,requestId])).rows[0]:null;
+    if(prior){
+      if(prior.recipe_snapshot?.dayId!==dayId)throw new Error('Production reference already used.');
+      return {ok:true,productionId:prior.id};
+    }
+    const day=(await db.query(daySelect+' WHERE b.team_id=$1 AND d.id=$2 FOR UPDATE OF d',[teamId,dayId])).rows[0];
+    if(!day||day.usage_date!==today)throw new Error("Only today's received stock can be edited.");
+    if(day.version!==version)throw new Error('This entry changed. Refresh before saving.');
+    const change=portionUpdate(day,total,used);
+    const oldUsed=Number(day.used_portions);
+    if(used<oldUsed)throw new Error('Recorded meal usage cannot be reduced here.');
+    const delta=Math.round((used-oldUsed)*1000)/1000;
+    if(extras.length&&delta<=0)throw new Error('Enter usage for the first item.');
+    let productionId=null;
+    if(delta>0){
+      if(!mealId||!chefId||!requestId||!Number.isSafeInteger(servings)||servings<1)
+        throw new Error('Select a meal, chef and number of servings.');
+      const meal=(await db.query('SELECT id,name FROM meal_menu WHERE id=$1 AND team_id=$2',[mealId,teamId])).rows[0];
+      const chef=(await db.query("SELECT id,full_name FROM users WHERE id=$1 AND team_id=$2 AND role='chef' AND is_active=TRUE",[chefId,teamId])).rows[0];
+      if(!meal||!chef)throw new Error('Select an existing meal and chef.');
+      const notes=String(input.notes||'').trim();
+      if(notes.length>1000)throw new Error('Notes must be 1,000 characters or fewer.');
+      const lines=[{kind:'received',id:day.item_id,name:day.item_name,quantity:delta,unit:'portions',
+        remaining:change.remaining,batchId:day.batch_id,dayId:day.id}];
+      const seen=new Set([day.id]);
+      for(const extra of extras){
+        if(!extra.dayId||seen.has(extra.dayId))throw new Error('Select each received item once.');
+        seen.add(extra.dayId);
+        const other=(await db.query(daySelect+' WHERE b.team_id=$1 AND d.id=$2 FOR UPDATE OF d',[teamId,extra.dayId])).rows[0];
+        if(!other||other.usage_date!==today||other.version!==extra.version)throw new Error('A received item changed. Refresh before saving.');
+        const amount=Number(extra.quantity), nextUsed=Math.round((Number(other.used_portions)+amount)*1000)/1000;
+        const otherTotal=Number(other.opening_portions)+Number(other.prepared_portions);
+        if(!Number.isFinite(amount)||amount<=0||Math.abs(amount*1000-Math.round(amount*1000))>0.0001)
+          throw new Error('Enter a positive quantity for each item.');
+        const next=portionUpdate(other,otherTotal,nextUsed);
+        await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used)
+          VALUES($1,$2,$3,$3,$4,$5)`,[other.id,actorId,other.prepared_portions,other.used_portions,nextUsed]);
+        await db.query('UPDATE kitchen_usage_days SET used_portions=$2,version=version+1,updated_at=NOW() WHERE id=$1',[other.id,nextUsed]);
+        lines.push({kind:'received',id:other.item_id,name:other.item_name,quantity:amount,unit:'portions',
+          remaining:next.remaining,batchId:other.batch_id,dayId:other.id});
+      }
+      const production=(await db.query(`INSERT INTO food_production_records
+        (team_id,meal_id,chef_id,request_id,servings,recipe_snapshot,consumption_snapshot,recorded_by,notes)
+        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9) RETURNING id`,
+        [teamId,mealId,chefId,requestId,servings,JSON.stringify({dayId,meal:meal.name,chef:chef.full_name}),
+          JSON.stringify(lines),actorId,notes])).rows[0];
+      productionId=production.id;
+    }
+    await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used)
+      VALUES($1,$2,$3,$4,$5,$6)`,[day.id,actorId,day.prepared_portions,change.prepared,day.used_portions,used]);
+    await db.query(`UPDATE kitchen_usage_days SET prepared_portions=$2,used_portions=$3,version=version+1,updated_at=NOW()
+      WHERE id=$1`,[day.id,change.prepared,used]);
+    return {ok:true,productionId};
+  });
+}
+
 // Opening balances are never treated as prepared or received quantities.
 export function summarizeKitchenWeek(days,start,end) {
   const batches=new Map();
