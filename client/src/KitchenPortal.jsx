@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, ChartNoAxesColumn, ClipboardList, Clock3, Wheat } from 'lucide-react';
 import { KitchenStock } from './IngredientOperations.jsx';
 import MealProduction from './MealProduction.jsx';
+import IngredientUsageEditor from './IngredientUsageEditor.jsx';
 import { downloadCsv, downloadPdf } from './report-downloads.js';
 import { downloadXlsx } from './xlsx-download.js';
 import './kitchen-portal.css';
@@ -250,6 +251,7 @@ export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingred
   },[readDays,start,end]);
   async function refresh(){const data=await readDays(start,end);setDays(data.days||[]);setIngredientDays(data.ingredientDays||[]);setProduction(data.production);}
   async function saveIngredient(id,values){await saveIngredientDay(id,values);await refresh();}
+  async function saveIngredientProduction(values){await productionAction('mealProduction',values);await refresh();}
   async function saveReceived(id,values){await receivedAction(id,values);await refresh();}
   async function save(id,values) {
     const result=await saveDay(id,values);
@@ -275,7 +277,8 @@ export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingred
       {(mode==='daily'||mode==='weekly'||mode==='received')&&!loading&&!error&&
         <UsageDownloads days={days} ingredients={mode==='received'?[]:ingredientDays} production={mode==='received'?null:production} start={start} end={end}/>}
       {mode==='daily'&&!loading&&ingredientDays.filter(row=>selected!==today||Number(row.remaining)>0).map(row=>
-        <IngredientDailyRow key={row.ingredient_id+row.usage_date} row={row} editable={false} save={saveIngredient}/>)}
+        selected===today?<IngredientUsageEditor key={row.ingredient_id+row.usage_date} row={row} production={production} save={saveIngredientProduction}/>:
+          <IngredientDailyRow key={row.ingredient_id+row.usage_date} row={row} editable={false} save={saveIngredient}/>)}
       {mode==='weekly'&&!loading&&<IngredientWeek rows={ingredientDays}/>}
       {mode==='ingredients'||mode==='production'?null:loading?<p>Loading usage…</p>:mode==='weekly'?<WeeklyTable days={days} start={start} end={end}/>:
         !days.length?((mode==='received'||!ingredientDays.some(row=>selected!==today||Number(row.remaining)>0))&&<p className="kp-panel">No kitchen usage recorded for this date.</p>):
