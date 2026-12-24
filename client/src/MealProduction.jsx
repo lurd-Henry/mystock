@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { downloadCsv, downloadPdf } from './report-downloads.js';
 import { downloadXlsx } from './xlsx-download.js';
 
-export default function MealProduction({data,action,refresh}) {
+export default function MealProduction({data,action,refresh,searchFilter=''}) {
   const [tab,setTab]=useState('history'),[mealId,setMeal]=useState(''),[chefId,setChef]=useState('');
   const [servings,setServings]=useState(''),[notes,setNotes]=useState(''),[lines,setLines]=useState([]);
   const [search,setSearch]=useState(''),[chefSearch,setChefSearch]=useState(''),[newMeal,setNewMeal]=useState(''),[adding,setAdding]=useState(false);
@@ -63,7 +63,8 @@ export default function MealProduction({data,action,refresh}) {
     const weekEnd=new Date(weekStart);weekEnd.setUTCDate(weekEnd.getUTCDate()+6);
     return (!date||(period==='monthly'?day.slice(0,7)===date.slice(0,7):period==='weekly'?
       day>=weekStart.toISOString().slice(0,10)&&day<=weekEnd.toISOString().slice(0,10):day===date))&&
-      (meal+' '+chef+' '+ingredients).toLowerCase().includes(filter.toLowerCase());
+      (meal+' '+chef+' '+ingredients).toLowerCase().includes(filter.toLowerCase())&&
+      (meal+' '+chef+' '+ingredients).toLowerCase().includes(searchFilter.trim().toLowerCase());
   });
   const headings=['Reference','Meal','Chef','Servings','Date','Ingredient','Category','Quantity','Unit','Notes'];
   const exportRows=history.flatMap(h=>(h.consumption_snapshot||[]).map(l=>[
@@ -71,10 +72,18 @@ export default function MealProduction({data,action,refresh}) {
     new Date(h.produced_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'}),l.name,l.category||'',l.quantity,l.unit,h.notes||''
   ]));
   if(!data)return <p>Loading meal production.</p>;
-  return <section className="kp-panel">
-    <h2>Meal Production / Ingredient Usage</h2>
-    <div className="kp-actions"><button className="primary" onClick={()=>{setTab('record');setMessage('');setError('');}}>Add a meal</button>
-      {tab==='record'&&<button onClick={()=>setTab('history')}>Back to meal list</button>}</div>
+  return <section className="kp-panel kp-production">
+    <header className="kp-production-header">
+      <div><span className="kp-production-eyebrow">KITCHEN · DAILY OPERATIONS</span>
+        <h2>Production journal</h2>
+        <p>Record each meal, who prepared it, and the stock used for the shift.</p></div>
+      <div className="kp-production-mark" aria-hidden="true"><span>↗</span><i/><i/><i/></div>
+    </header>
+    <nav className="kp-production-tabs" aria-label="Production pages">
+      <button className={tab==='history'?'active':''} onClick={()=>setTab('history')}>Production history</button>
+      <button className={tab==='record'?'active':''} onClick={()=>{setTab('record');setMessage('');setError('');}}>＋ Add a meal</button>
+    </nav>
+    <div className="kp-production-body">
     {error&&<p role="alert" className="error">{error}</p>}{message&&<p role="status">{message}</p>}
     {tab==='record'?<>
       <label>Search meals<input value={filter} onChange={e=>setFilter(e.target.value)}/></label>
@@ -132,5 +141,6 @@ export default function MealProduction({data,action,refresh}) {
         <details><summary>Production reference</summary>{h.id}</details>
       </article>)}
     </>}
+    </div>
   </section>;
 }
