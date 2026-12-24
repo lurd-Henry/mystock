@@ -31,6 +31,25 @@ services:
         value: "true"
       - key: S3_SERVER_SIDE_ENCRYPTION
         value: AES256
+  - type: cron
+    name: mystock-daily-stock-email
+    runtime: node
+    plan: starter
+    rootDir: server
+    buildCommand: npm install
+    startCommand: npm run stock-email:daily
+    schedule: "0 */6 * * *"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: GMAIL_USER
+        value: hackandtech2021@gmail.com
+      - key: GMAIL_APP_PASSWORD
+        sync: false
+      - key: APP_URL
+        value: https://mystock-gmpr.onrender.com
   - type: web
     name: mystock-web
     runtime: static
