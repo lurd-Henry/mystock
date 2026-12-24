@@ -11,6 +11,7 @@ const quarterWeight = value => Number(value) > 0 ? Math.max(0.001, Math.round(Nu
 
 export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdraw, onEdit, onManage, onDelete, search, setSearch }) {
   const [category, setCategory] = useState('');
+  const [availability, setAvailability] = useState('all');
   const panel = useRef(null);
   const [fullscreen, setFullscreen] = useState(false);
   useEffect(() => {
@@ -25,7 +26,9 @@ export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdr
     } catch { /* The browser may not support fullscreen. */ }
   }
   const categories = useMemo(() => [...new Set(items.map(x => x.category).filter(Boolean))].sort(), [items]);
-  const filtered = items.filter(x => (!category || x.category === category) && x.item_name.toLowerCase().includes(search.toLowerCase()));
+  const filtered = items.filter(x => (!category || x.category === category) &&
+    (availability==='all'||(availability==='available'?x.stock_status!=='Out of Stock':x.stock_status==='Out of Stock')) &&
+    x.item_name.toLowerCase().includes(search.toLowerCase()));
   const supervisor = auth.user.role === 'inventory_supervisor';
   async function deleteItem(item) {
     if(!window.confirm('Delete '+item.item_name+' from active inventory? Its history will be kept.'))return;
@@ -41,7 +44,7 @@ export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdr
     <div className="stats">{[['TOTAL ITEMS', items.length], ['LOW STOCK', low], ['OUT OF STOCK', out]].map(([label, value], i) => <div className={'stat stock-stat-' + i} key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>
     <section className="inventory" ref={panel}>
       <div className="inventory-head"><div><h2>Inventory items</h2><p>Low stock limits are one quarter of the first amount added.</p></div><button className="fullscreen-button" onClick={toggleFullscreen}>{fullscreen ? <Minimize2 size={15}/> : <Maximize2 size={15}/>} {fullscreen ? 'Exit full screen' : 'Full screen'}</button></div>
-      <div className="toolbar"><div className="search"><Search size={16}/><input placeholder="Search item name" value={search} onChange={e => setSearch(e.target.value)}/></div><label className="category-filter">Category<select value={category} onChange={e => setCategory(e.target.value)}><option value="">All categories</option>{categories.map(c => <option key={c}>{c}</option>)}</select></label></div>
+      <div className="toolbar stock-filter-toolbar"><div className="search"><Search size={16}/><input placeholder="Search item name" value={search} onChange={e => setSearch(e.target.value)}/></div><label className="category-filter">Stock<select aria-label="Filter by stock availability" value={availability} onChange={e=>setAvailability(e.target.value)}><option value="all">All stock</option><option value="available">Available stock</option><option value="out">Out of stock</option></select></label><label className="category-filter">Category<select value={category} onChange={e => setCategory(e.target.value)}><option value="">All categories</option>{categories.map(c => <option key={c}>{c}</option>)}</select></label></div>
       <div className="table-scroll"><table className="stock-simple-table"><thead><tr><th>ITEM NAME</th><th>CATEGORY</th><th>STORAGE LOCATION</th><th>WEIGHT</th><th>COUNT</th><th>PRICE</th><th>LOW STOCK COUNT</th><th>LOW STOCK WEIGHT</th><th>STATUS</th><th>ACTIONS</th>{supervisor&&<th>DELETE</th>}</tr></thead>
         <tbody>{loading ? <tr><td colSpan="10" className="empty">Loading inventory…</td></tr> : !filtered.length ? <tr><td colSpan="10" className="empty"><Boxes size={20}/> No items found.</td></tr> : filtered.map(x => <tr key={x.id}>
           <td><b>{x.item_name}</b></td><td>{x.category || 'Uncategorized'}</td><td>{x.storage_location || '—'}</td>
