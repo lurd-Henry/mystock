@@ -55,7 +55,7 @@ async function syncSources(db,teamId,today) {
 async function materialize(db,teamId,through) {
     const {rows:batches} = await db.query(`SELECT b.id,b.weight,b.item_count,to_char(b.received_date,'YYYY-MM-DD') AS received_date,
       d.id AS day_id,to_char(d.usage_date,'YYYY-MM-DD') AS usage_date,
-      d.opening_portions,d.prepared_portions,d.used_portions
+      d.opening_portions,d.prepared_portions,d.used_portions,d.portion_basis
     FROM kitchen_usage_batches b LEFT JOIN LATERAL (
       SELECT * FROM kitchen_usage_days WHERE batch_id=b.id AND usage_date<=$2::date ORDER BY usage_date DESC LIMIT 1
     ) d ON TRUE WHERE b.team_id=$1 AND b.received_date<=$2::date`,[teamId,through]);
@@ -65,6 +65,7 @@ async function materialize(db,teamId,through) {
     let preparedBefore = previous ? Number(batch.opening_portions)+Number(batch.prepared_portions)>0 : false;
     const ids=[], dates=[], parents=[], openings=[], prepared=[];
     const received=Number(batch.weight)>0?Number(batch.weight):Number(batch.item_count||0);
+    const basis=batch.portion_basis||(Number(batch.weight)>0?'weight':'count');
     while (date<=through) {
       if (previous && opening===0 && preparedBefore) break;
       const id=randomUUID();
@@ -73,14 +74,14 @@ async function materialize(db,teamId,through) {
       if(first){opening=received;preparedBefore=received>0;}
       previous=id;date=nextDay(date);
     }
-    if (ids.length) await db.query(`INSERT INTO kitchen_usage_days(id,batch_id,usage_date,previous_day_id,opening_portions,prepared_portions)
-      SELECT id,$1,day,parent,opening,prepared FROM unnest($2::uuid[],$3::date[],$4::uuid[],$5::numeric[],$6::numeric[]) AS x(id,day,parent,opening,prepared)`,
-      [batch.id,ids,dates,parents,openings,prepared]);
+    if (ids.length) await db.query(`INSERT INTO kitchen_usage_days(id,batch_id,usage_date,previous_day_id,opening_portions,prepared_portions,portion_basis)
+      SELECT id,$1,day,parent,opening,prepared,$7 FROM unnest($2::uuid[],$3::date[],$4::uuid[],$5::numeric[],$6::numeric[]) AS x(id,day,parent,opening,prepared)`,
+      [batch.id,ids,dates,parents,openings,prepared,basis]);
   }
 }
 
 const daySelect = `SELECT d.id,d.batch_id,to_char(d.usage_date,'YYYY-MM-DD') AS usage_date,d.previous_day_id,
-  d.opening_portions,d.prepared_portions,d.used_portions,d.version,
+  d.opening_portions,d.prepared_portions,d.used_portions,d.version,d.portion_basis,
   b.item_id,b.transaction_id,b.item_name,b.weight,b.weight_unit,b.item_count,b.count_unit,
   b.received_by,b.recorded_by,b.received_at,to_char(b.received_date,'YYYY-MM-DD') AS received_date,
   recipient.full_name AS received_name,recorder.full_name AS recorded_name
@@ -116,7 +117,7 @@ export async function updateKitchenDay(pool,teamId,actorId,dayId,{total,used,ver
 // Stock was already transferred to the kitchen. Record meal usage of its
 // portions without deducting the original inventory a second time.
 export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
-  const {total,used,version,mealId,chefId,servings,requestId,extras=[]}=input;
+  const {total,used,version,mealId,chefId,servings,requestId,portionBasis,extras=[]}=input;
   if(!Array.isArray(extras)||extras.length>29)throw new Error('A meal can include up to 30 items.');
   return withLedger(pool,teamId,async(db,today)=>{
     const prior=requestId?(await db.query(
@@ -128,6 +129,13 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
     const day=(await db.query(daySelect+' WHERE b.team_id=$1 AND d.id=$2 FOR UPDATE OF d',[teamId,dayId])).rows[0];
     if(!day||day.usage_date!==today)throw new Error("Only today's received stock can be edited.");
     if(day.version!==version)throw new Error('This entry changed. Refresh before saving.');
+    const basis=portionBasis||day.portion_basis||(Number(day.weight)>0?'weight':'count');
+    if(!['weight','count'].includes(basis)||Number(basis==='weight'?day.weight:day.item_count)<=0)
+      throw new Error('Select a recorded weight or count.');
+    if(basis!==day.portion_basis&&(day.previous_day_id||Number(day.opening_portions)>0||Number(day.used_portions)>0))
+      throw new Error('The measure cannot change after usage or carry forward.');
+    if(basis==='count'&&(!Number.isInteger(total)||!Number.isInteger(used)))
+      throw new Error('Count portions must be whole numbers.');
     const change=portionUpdate(day,total,used);
     const oldUsed=Number(day.used_portions);
     if(used<oldUsed)throw new Error('Recorded meal usage cannot be reduced here.');
@@ -142,7 +150,7 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
       if(!meal||!chef)throw new Error('Select an existing meal and chef.');
       const notes=String(input.notes||'').trim();
       if(notes.length>1000)throw new Error('Notes must be 1,000 characters or fewer.');
-      const lines=[{kind:'received',id:day.item_id,name:day.item_name,quantity:delta,unit:'portions',
+      const lines=[{kind:'received',id:day.item_id,name:day.item_name,quantity:delta,unit:basis==='weight'?day.weight_unit:day.count_unit,
         remaining:change.remaining,batchId:day.batch_id,dayId:day.id}];
       const seen=new Set([day.id]);
       for(const extra of extras){
@@ -158,7 +166,7 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
         await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used)
           VALUES($1,$2,$3,$3,$4,$5)`,[other.id,actorId,other.prepared_portions,other.used_portions,nextUsed]);
         await db.query('UPDATE kitchen_usage_days SET used_portions=$2,version=version+1,updated_at=NOW() WHERE id=$1',[other.id,nextUsed]);
-        lines.push({kind:'received',id:other.item_id,name:other.item_name,quantity:amount,unit:'portions',
+        lines.push({kind:'received',id:other.item_id,name:other.item_name,quantity:amount,unit:other.portion_basis==='count'?other.count_unit:other.weight_unit,
           remaining:next.remaining,batchId:other.batch_id,dayId:other.id});
       }
       const production=(await db.query(`INSERT INTO food_production_records
@@ -170,8 +178,8 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
     }
     await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used)
       VALUES($1,$2,$3,$4,$5,$6)`,[day.id,actorId,day.prepared_portions,change.prepared,day.used_portions,used]);
-    await db.query(`UPDATE kitchen_usage_days SET prepared_portions=$2,used_portions=$3,version=version+1,updated_at=NOW()
-      WHERE id=$1`,[day.id,change.prepared,used]);
+    await db.query(`UPDATE kitchen_usage_days SET prepared_portions=$2,used_portions=$3,portion_basis=$4,version=version+1,updated_at=NOW()
+      WHERE id=$1`,[day.id,change.prepared,used,basis]);
     return {ok:true,productionId};
   });
 }

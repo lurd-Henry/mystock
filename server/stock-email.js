@@ -23,6 +23,40 @@ export function restockItems(items,team) {
     .sort((a,b)=>['Critical','High','Medium'].indexOf(a.urgency)-['Critical','High','Medium'].indexOf(b.urgency)
       ||a.name.localeCompare(b.name));
 }
+function lagosDate(date=new Date()) {
+  const p=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Lagos',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date).map(x=>[x.type,x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
+}
+// One daily digest per restaurant and Lagos calendar date, sent to each active supervisor.
+export async function queueDailyStockEmails(pool,baseUrl,reportDate=lagosDate()) {
+  const items=await listStockLevels(pool);
+  const teamIds=[...new Set(items.filter(i=>stockLevel(i.quantity,i.threshold)!=='ok').map(i=>i.team_id))];
+  let queued=0;
+  for(const teamId of teamIds){
+    const alerts=restockItems(items,teamId);
+    if(!alerts.length)continue;
+    const recipients=(await pool.query(`SELECT email FROM users WHERE team_id=$1 AND role='inventory_supervisor' AND is_active=TRUE`,[teamId])).rows;
+    if(!recipients.length)continue;
+    const db=await pool.connect();
+    try{
+      await db.query('BEGIN');
+      const run=await db.query(`INSERT INTO stock_email_daily_runs(team_id,report_date) VALUES($1,$2::date)
+        ON CONFLICT(team_id,report_date) DO NOTHING RETURNING team_id`,[teamId,reportDate]);
+      if(!run.rowCount){await db.query('COMMIT');continue;}
+      const subject=`Daily stock alert - ${alerts.length} item${alerts.length===1?'':'s'} need attention`;
+      const body=[`MyStock daily stock check for ${reportDate} (West Africa Time).`,
+        `${alerts.filter(i=>Number(i.quantity)<=0).length} out of stock · ${alerts.filter(i=>Number(i.quantity)>0).length} low on stock`,
+        '',...alerts.map(i=>`${i.urgency} · ${Number(i.quantity)<=0?'OUT OF STOCK':'LOW STOCK'} · ${i.name} · ${i.category||'Uncategorized'} · ${i.quantity} ${i.unit||''} (threshold ${i.threshold??'not set'} ${i.unit||''})`),
+        '',`View inventory: ${baseUrl.replace(/\/$/,'')}/inventory`].join('\n');
+      for(const recipient of recipients){
+        await db.query(`INSERT INTO stock_email_outbox(team_id,recipient,subject,body) VALUES($1,$2,$3,$4)`,[teamId,recipient.email,subject,body]);
+        queued++;
+      }
+      await db.query('COMMIT');
+    }catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}
+  }
+  return queued;
+}
 // Run periodically. A replenishment observed on a later run resets the alert state.
 export async function queueStockEmails(pool,baseUrl) {
   const items=await listStockLevels(pool);
@@ -54,6 +88,7 @@ export async function queueStockEmails(pool,baseUrl) {
 // The provider callback receives the stable message ID for delivery deduplication.
 export async function deliverStockEmails(pool,send) {
   const ids=(await pool.query("SELECT id FROM stock_email_outbox WHERE status<>'sent' AND attempts<5 ORDER BY created_at LIMIT 100")).rows;
+  let delivered=0,failed=0;
   for(const {id} of ids){
     const db=await pool.connect();
     try{
@@ -62,10 +97,12 @@ export async function deliverStockEmails(pool,send) {
         WHERE id=$1 AND status<>'sent' AND attempts<5 FOR UPDATE SKIP LOCKED`,[id])).rows[0];
       if(!message){await db.query('COMMIT');continue;}
       let status='sent';
-      try{await send(message);}catch{status='failed';}
+      try{await send(message);}catch{status='failed';failed++;}
       await db.query(`UPDATE stock_email_outbox SET status=$2,attempts=attempts+1,
         delivered_at=CASE WHEN $2='sent' THEN NOW() ELSE NULL END WHERE id=$1`,[id,status]);
       await db.query('COMMIT');
+      if(status==='sent')delivered++;
     }catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}
   }
+  return {delivered,failed};
 }
