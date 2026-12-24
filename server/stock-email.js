@@ -1,20 +1,38 @@
 import { randomUUID } from 'node:crypto';
+import { readKitchenDays } from './kitchen-ledger.js';
 
 export function stockLevel(quantity,threshold) {
   if(Number(quantity)<=0)return 'out';
   return threshold!=null&&Number(threshold)>0&&Number(quantity)<=Number(threshold)?'low':'ok';
 }
 export async function listStockLevels(pool) {
-  return (await pool.query(`SELECT team_id,'ingredient:'||id AS item_key,name,stock_unit AS unit,
-      stock_quantity AS quantity,low_stock_threshold AS threshold,'Ingredient' AS category
-    FROM ingredient_catalog WHERE archived_at IS NULL AND stock_unit IS NOT NULL
+  const date=lagosDate();
+  const teams=(await pool.query('SELECT id FROM teams')).rows;
+  for(const team of teams)await readKitchenDays(pool,team.id,date,date);
+  return (await pool.query(`SELECT i.team_id,'ingredient:'||i.id AS item_key,i.name,i.stock_unit AS unit,
+      i.stock_quantity AS quantity,COALESCE(i.low_stock_threshold,(
+        SELECT m.new_quantity/2 FROM ingredient_stock_movements m WHERE m.ingredient_id=i.id
+          AND m.action IN ('opening','restock') ORDER BY m.created_at DESC LIMIT 1
+      )) AS threshold,'Kitchen ingredient' AS category
+    FROM ingredient_catalog i WHERE i.archived_at IS NULL AND i.stock_unit IS NOT NULL
     UNION ALL SELECT team_id,'supply:'||id,name,stock_unit,available_quantity,low_stock_threshold,'Kitchen supply'
     FROM kitchen_supply_register WHERE archived_at IS NULL AND available_quantity IS NOT NULL
     UNION ALL SELECT team_id,'weight:'||id,item_name,unit,quantity,minimum_stock,category
     FROM inventory_items WHERE archived_at IS NULL AND unit IS NOT NULL
     UNION ALL SELECT team_id,'count:'||id,item_name,count_unit,count_quantity,minimum_count_quantity,category
     FROM inventory_items WHERE archived_at IS NULL AND count_unit IS NOT NULL
-      AND (count_quantity>0 OR minimum_count_quantity>0 OR initial_count IS NOT NULL)`)).rows;
+      AND (count_quantity>0 OR minimum_count_quantity>0 OR initial_count IS NOT NULL)
+    UNION ALL SELECT b.team_id,'kitchen:'||b.item_id||':'||COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END),
+      b.item_name,CASE WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight' THEN b.weight_unit ELSE b.count_unit END,
+      SUM(GREATEST(0,d.opening_portions+d.prepared_portions-d.used_portions)),
+      SUM(CASE WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight' THEN b.weight ELSE b.item_count END)/2,
+      'Kitchen usage' AS category
+    FROM kitchen_usage_batches b JOIN LATERAL (
+      SELECT d.opening_portions,d.prepared_portions,d.used_portions,d.portion_basis FROM kitchen_usage_days d
+      WHERE d.batch_id=b.id AND d.usage_date<=$1::date ORDER BY d.usage_date DESC LIMIT 1
+    ) d ON TRUE JOIN inventory_items i ON i.id=b.item_id AND i.archived_at IS NULL
+    GROUP BY b.team_id,b.item_id,b.item_name,b.weight_unit,b.count_unit,
+      COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)`,[date])).rows;
 }
 export function restockItems(items,team) {
   return items.filter(i=>i.team_id===team&&stockLevel(i.quantity,i.threshold)!=='ok')
@@ -27,8 +45,16 @@ function lagosDate(date=new Date()) {
   const p=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Lagos',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date).map(x=>[x.type,x.value]));
   return `${p.year}-${p.month}-${p.day}`;
 }
-// One daily digest per restaurant and Lagos calendar date, sent to each active supervisor.
-export async function queueDailyStockEmails(pool,baseUrl,reportDate=lagosDate()) {
+function sixHourWindow(date=new Date()) {
+  const intervalMs=6*60*60*1000;
+  return new Date(Math.floor(date.getTime()/intervalMs)*intervalMs);
+}
+function lagosTime(date) {
+  return new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Lagos',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(date);
+}
+// One reminder per restaurant in each six-hour UTC cron window, sent to active supervisors.
+export async function queueDailyStockEmails(pool,baseUrl,runAt=new Date()) {
+  const reportDate=lagosDate(runAt),periodStart=sixHourWindow(runAt);
   const items=await listStockLevels(pool);
   const teamIds=[...new Set(items.filter(i=>stockLevel(i.quantity,i.threshold)!=='ok').map(i=>i.team_id))];
   let queued=0;
@@ -40,11 +66,11 @@ export async function queueDailyStockEmails(pool,baseUrl,reportDate=lagosDate())
     const db=await pool.connect();
     try{
       await db.query('BEGIN');
-      const run=await db.query(`INSERT INTO stock_email_daily_runs(team_id,report_date) VALUES($1,$2::date)
-        ON CONFLICT(team_id,report_date) DO NOTHING RETURNING team_id`,[teamId,reportDate]);
+      const run=await db.query(`INSERT INTO stock_email_daily_runs(team_id,report_date,period_start) VALUES($1,$2::date,$3)
+        ON CONFLICT(team_id,period_start) DO NOTHING RETURNING team_id`,[teamId,reportDate,periodStart]);
       if(!run.rowCount){await db.query('COMMIT');continue;}
-      const subject=`Daily stock alert - ${alerts.length} item${alerts.length===1?'':'s'} need attention`;
-      const body=[`MyStock daily stock check for ${reportDate} (West Africa Time).`,
+      const subject=`Stock reminder - ${alerts.length} item${alerts.length===1?'':'s'} need attention`;
+      const body=[`MyStock stock check for ${reportDate} at ${lagosTime(runAt)} WAT. Reminders are sent every six hours while stock needs attention.`,
         `${alerts.filter(i=>Number(i.quantity)<=0).length} out of stock · ${alerts.filter(i=>Number(i.quantity)>0).length} low on stock`,
         '',...alerts.map(i=>`${i.urgency} · ${Number(i.quantity)<=0?'OUT OF STOCK':'LOW STOCK'} · ${i.name} · ${i.category||'Uncategorized'} · ${i.quantity} ${i.unit||''} (threshold ${i.threshold??'not set'} ${i.unit||''})`),
         '',`View inventory: ${baseUrl.replace(/\/$/,'')}/inventory`].join('\n');
