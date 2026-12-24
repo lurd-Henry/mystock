@@ -117,14 +117,21 @@ export async function updateKitchenDay(pool,teamId,actorId,dayId,{total,used,ver
 // Stock was already transferred to the kitchen. Record meal usage of its
 // portions without deducting the original inventory a second time.
 export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
-  const {total,used,version,mealId,chefId,servings,requestId,portionBasis,extras=[]}=input;
+  const {total,used,version,mealId,chefId,servings,requestId,portionBasis,productionId,extras=[]}=input;
   if(!Array.isArray(extras)||extras.length>29)throw new Error('A meal can include up to 30 items.');
   return withLedger(pool,teamId,async(db,today)=>{
-    const prior=requestId?(await db.query(
-      'SELECT * FROM food_production_records WHERE team_id=$1 AND request_id=$2',[teamId,requestId])).rows[0]:null;
-    if(prior){
-      if(prior.recipe_snapshot?.dayId!==dayId)throw new Error('Production reference already used.');
-      return {ok:true,productionId:prior.id};
+    if(requestId){
+      if(productionId){
+        const priorCreate=(await db.query('SELECT id FROM food_production_records WHERE team_id=$1 AND request_id=$2',[teamId,requestId])).rows[0];
+        if(priorCreate){if(priorCreate.id!==productionId)throw new Error('This usage reference was already used.');return {ok:true,productionId};}
+      }
+      const priorUpdate=(await db.query('SELECT production_id FROM food_production_updates WHERE team_id=$1 AND request_id=$2',[teamId,requestId])).rows[0];
+      if(priorUpdate){if(productionId&&priorUpdate.production_id!==productionId)throw new Error('This usage reference was already used.');
+        return {ok:true,productionId:priorUpdate.production_id};}
+      if(!productionId){
+        const prior=(await db.query('SELECT * FROM food_production_records WHERE team_id=$1 AND request_id=$2',[teamId,requestId])).rows[0];
+        if(prior){if(prior.recipe_snapshot?.dayId!==dayId)throw new Error('Production reference already used.');return {ok:true,productionId:prior.id};}
+      }
     }
     const day=(await db.query(daySelect+' WHERE b.team_id=$1 AND d.id=$2 FOR UPDATE OF d',[teamId,dayId])).rows[0];
     if(!day||day.usage_date!==today)throw new Error("Only today's received stock can be edited.");
@@ -141,7 +148,7 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
     if(used<oldUsed)throw new Error('Recorded meal usage cannot be reduced here.');
     const delta=Math.round((used-oldUsed)*1000)/1000;
     if(extras.length&&delta<=0)throw new Error('Enter usage for the first item.');
-    let productionId=null;
+    let savedProductionId=null;
     if(delta>0){
       if(!mealId||!chefId||!requestId||!Number.isSafeInteger(servings)||servings<1)
         throw new Error('Select a meal, chef and number of servings.');
@@ -169,18 +176,43 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
         lines.push({kind:'received',id:other.item_id,name:other.item_name,quantity:amount,unit:other.portion_basis==='count'?other.count_unit:other.weight_unit,
           remaining:next.remaining,batchId:other.batch_id,dayId:other.id});
       }
-      const production=(await db.query(`INSERT INTO food_production_records
-        (team_id,meal_id,chef_id,request_id,servings,recipe_snapshot,consumption_snapshot,recorded_by,notes)
-        VALUES($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9) RETURNING id`,
-        [teamId,mealId,chefId,requestId,servings,JSON.stringify({dayId,meal:meal.name,chef:chef.full_name}),
-          JSON.stringify(lines),actorId,notes])).rows[0];
-      productionId=production.id;
+      let production,existingLines=[];
+      if(productionId){
+        production=(await db.query(`SELECT * FROM food_production_records WHERE id=$1 AND team_id=$2
+          AND (produced_at AT TIME ZONE 'Africa/Lagos')::date=$3::date FOR UPDATE`,[productionId,teamId,today])).rows[0];
+        if(!production)throw new Error('Only a meal produced today can receive more items.');
+        if(production.meal_id!==mealId||production.chef_id!==chefId||Number(production.servings)!==servings)
+          throw new Error('Use the meal, chef and servings already recorded for this production.');
+        existingLines=Array.isArray(production.consumption_snapshot)?production.consumption_snapshot:[];
+        const existingKeys=new Set(existingLines.map(line=>`received:${line.dayId||line.id}`));
+        const incomingKeys=new Set(lines.map(line=>`received:${line.dayId||line.id}`));
+        const newKeys=[...incomingKeys].filter(key=>!existingKeys.has(key));
+        if(existingKeys.size+new Set(newKeys).size>30)throw new Error('A meal can include up to 30 different items.');
+        const update=(await db.query(`INSERT INTO food_production_updates(team_id,production_id,request_id,recorded_by)
+          VALUES($1,$2,$3,$4) ON CONFLICT(team_id,request_id) DO NOTHING RETURNING id`,[teamId,productionId,requestId,actorId])).rows[0];
+        if(!update){
+          const prior=(await db.query('SELECT production_id FROM food_production_updates WHERE team_id=$1 AND request_id=$2',[teamId,requestId])).rows[0];
+          if(prior?.production_id!==productionId)throw new Error('This usage reference was already used.');
+          return {ok:true,productionId};
+        }
+        const merged=new Map(existingLines.map(line=>[`received:${line.dayId||line.id}`,line]));
+        for(const line of lines){const key=`received:${line.dayId||line.id}`,prior=merged.get(key);
+          merged.set(key,prior?{...line,quantity:Math.round((Number(prior.quantity)+Number(line.quantity))*1000)/1000}:line);}
+        await db.query('UPDATE food_production_records SET consumption_snapshot=$2::jsonb WHERE id=$1',[productionId,JSON.stringify([...merged.values()])]);
+      }else{
+        production=(await db.query(`INSERT INTO food_production_records
+          (team_id,meal_id,chef_id,request_id,servings,recipe_snapshot,consumption_snapshot,recorded_by,notes)
+          VALUES($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9) RETURNING id`,
+          [teamId,mealId,chefId,requestId,servings,JSON.stringify({dayId,meal:meal.name,chef:chef.full_name}),
+            JSON.stringify(lines),actorId,notes])).rows[0];
+        savedProductionId=production.id;
+      }
     }
     await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used)
       VALUES($1,$2,$3,$4,$5,$6)`,[day.id,actorId,day.prepared_portions,change.prepared,day.used_portions,used]);
     await db.query(`UPDATE kitchen_usage_days SET prepared_portions=$2,used_portions=$3,portion_basis=$4,version=version+1,updated_at=NOW()
       WHERE id=$1`,[day.id,change.prepared,used,basis]);
-    return {ok:true,productionId};
+    return {ok:true,productionId:productionId||savedProductionId};
   });
 }
 
