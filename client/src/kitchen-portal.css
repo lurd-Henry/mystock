@@ -88,6 +88,7 @@
 .kp-production-body details { margin-top:12px; color:#77738c; font-size:11px; overflow-wrap:anywhere; }
 .network-status { position:fixed; z-index:1000; inset:0 0 auto; display:flex; justify-content:center; gap:5px; padding:12px 18px; color:#fff; background:#9f362b; box-shadow:0 5px 18px #31140c33; font-size:13px; text-align:center; }
 .network-status span { font-weight:800; }
+.session-notice { margin:-12px 0 18px; padding:12px 14px; border:1px solid #e6dfc4; border-radius:8px; color:#65531e; background:#fff9e7; font-size:13px; }
 @media(max-width:600px) {
   .kp-production { gap:11px; }
   .kp-production-header { min-height:165px; padding:22px 19px; border-radius:17px; }

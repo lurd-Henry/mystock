@@ -24,6 +24,9 @@ export default async function api(path, options = {}) {
   const contentType = res.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await res.json().catch(() => ({})) : {};
   if (!res.ok) {
+    if (res.status === 401 && token && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('mystock:session-expired'));
+    }
     const error = Error(res.status>=500
       ?'Sorry, we ran into a problem while completing that request. Please try again shortly.'
       :data.message || 'We couldn’t complete that request. Please review the details and try again.');

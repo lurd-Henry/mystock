@@ -17,16 +17,46 @@ const isUsageTracked = item => !['stationery','stationary','cutlery','cutleries'
 export default function App() {
   const [auth, setAuth] = useState(() => { try { const saved=JSON.parse(localStorage.getItem('mystock-auth')); return saved?.token&&saved?.user?.role?saved:null; } catch { localStorage.removeItem('mystock-auth'); return null; } });
   const [online,setOnline]=useState(()=>typeof navigator==='undefined'||navigator.onLine);
+  const [sessionNotice,setSessionNotice]=useState(false);
+  const sessionHandled=useRef(false);
+  const nav = useNavigate();
   useEffect(()=>{
     const update=()=>setOnline(navigator.onLine);
     window.addEventListener('online',update);window.addEventListener('offline',update);
     return()=>{window.removeEventListener('online',update);window.removeEventListener('offline',update);};
   },[]);
-  const nav = useNavigate();
-  const login = data => { setAuth(data); localStorage.setItem('mystock-auth', JSON.stringify(data)); nav(data.user.role==='chef'?'/kitchen':'/inventory'); };
-  const logout = () => { localStorage.removeItem('mystock-auth'); setAuth(null); nav('/login'); };
-  return <>{!online&&<div className="network-status" role="alert"><span>You are offline.</span> Some changes may not save. Check your internet connection and try again.</div>}
-    <Routes><Route path="/" element={<Home auth={auth}/>}/><Route path="/signup" element={auth ? <Navigate to="/inventory"/> : <TeamSignup onLogin={login}/>}/><Route path="/register" element={<Navigate to="/signup" replace/>}/><Route path="/login" element={auth ? <Navigate to={auth.user.role==='chef'?'/kitchen':'/inventory'}/> : <Login onLogin={login}/>}/><Route path="/me/register" element={auth ? <Navigate to="/inventory"/> : <StaffRegister onLogin={login}/>}/><Route path="/inventory" element={auth ? <Dashboard auth={auth} onLogout={logout}/> : <Navigate to="/login"/>}/><Route path="/kitchen" element={!auth?<Navigate to="/login"/>:auth.user.role==='chef'||auth.user.role==='admin'?<KitchenPage token={auth.token}/>:<Navigate to="/inventory"/>}/><Route path="*" element={<Navigate to="/"/>}/></Routes></>;
+  useEffect(()=>{
+    const endSession=()=>{
+      if(sessionHandled.current)return;
+      sessionHandled.current=true;
+      localStorage.removeItem('mystock-auth');setAuth(null);setSessionNotice(true);
+      nav('/login',{replace:true});
+    };
+    window.addEventListener('mystock:session-expired',endSession);
+    return()=>window.removeEventListener('mystock:session-expired',endSession);
+  },[nav]);
+  useEffect(()=>{
+    if(!auth?.token)return;
+    let expiry=0;
+    try{
+      const segment=auth.token.split('.')[1];
+      const payload=atob(segment.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(segment.length/4)*4,'='));
+      expiry=Number(payload.match(/"exp"\s*:\s*(\d+)/)?.[1])*1000;
+    }catch{}
+    if(!Number.isFinite(expiry)||expiry<=0)return;
+    const expire=()=>window.dispatchEvent(new Event('mystock:session-expired'));
+    const remaining=expiry-Date.now();
+    if(remaining<=0){expire();return;}
+    const timer=window.setTimeout(expire,remaining);
+    const checkExpiry=()=>{if(Date.now()>=expiry)expire();};
+    window.addEventListener('focus',checkExpiry);
+    document.addEventListener('visibilitychange',checkExpiry);
+    return()=>{window.clearTimeout(timer);window.removeEventListener('focus',checkExpiry);document.removeEventListener('visibilitychange',checkExpiry);};
+  },[auth?.token]);
+  const login = data => { sessionHandled.current=false;setSessionNotice(false);setAuth(data); localStorage.setItem('mystock-auth', JSON.stringify(data)); nav(data.user.role==='chef'?'/kitchen':'/inventory'); };
+  const logout = () => { sessionHandled.current=false;setSessionNotice(false);localStorage.removeItem('mystock-auth'); setAuth(null); nav('/login'); };
+  return <>{!online&&<div className="network-status" role="alert"><span>You are offline.</span> Some changes may not save. Check your internet connection and try again.</div>}{sessionNotice&&<div className="session-notice" role="status">Your session has ended. Please sign in again to continue.</div>}
+    <Routes><Route path="/" element={<Home auth={auth}/>}/><Route path="/signup" element={auth ? <Navigate to="/inventory"/> : <TeamSignup onLogin={login}/>}/><Route path="/register" element={<Navigate to="/signup" replace/>}/><Route path="/login" element={auth ? <Navigate to={auth.user.role==='chef'?'/kitchen':'/inventory'}/> : <Login onLogin={login} sessionNotice={sessionNotice}/>}/><Route path="/me/register" element={auth ? <Navigate to="/inventory"/> : <StaffRegister onLogin={login}/>}/><Route path="/inventory" element={auth ? <Dashboard auth={auth} onLogout={logout}/> : <Navigate to="/login"/>}/><Route path="/kitchen" element={!auth?<Navigate to="/login"/>:auth.user.role==='chef'||auth.user.role==='admin'?<KitchenPage token={auth.token}/>:<Navigate to="/inventory"/>}/><Route path="*" element={<Navigate to="/"/>}/></Routes></>;
 }
 
 function KitchenPage({token}) {
@@ -54,7 +84,7 @@ function KitchenPage({token}) {
     recordUsage={recordUsage} saveIngredientDay={saveIngredientDay} processSpoilage={processSpoilage} productionAction={productionAction} receivedAction={receivedAction} onExit={()=>nav('/inventory')}/>;
 }
 
-function Login({onLogin,showSetup}){
+function Login({onLogin,showSetup,sessionNotice=false}){
   const [email,Semail]=useState(''),[password,Spass]=useState(''),[error,Serror]=useState(''),[busy,Sbusy]=useState(false);
   async function submit(e){e.preventDefault();Sbusy(true);Serror('');try{onLogin(await api('/api/auth/login',{method:'POST',body:JSON.stringify({email,password})}));}catch(err){Serror(err.message)}finally{Sbusy(false)}}
   return <main className="auth"><section className="auth-visual"><Brand/><div className="visual-copy"><span className="kicker light">THE RESTAURANT STOCKROOM</span><h1>Know what's<br/>in the kitchen.</h1><p>Every ingredient accounted for.<br/>Every shift starts with clarity.</p></div><div className="visual-foot">MADE FOR THE PEOPLE WHO MAKE IT HAPPEN <span>✳</span></div></section><section className="auth-content"><div className="auth-inner"><div className="small-brand"><Brand/></div><span className="kicker">STAFF ACCESS</span><h2>Welcome back.</h2><p className="sub">Sign in to see what the kitchen has in stock.</p><form onSubmit={submit} className="stack"><label>Work email<input type="email" autoComplete="username" placeholder="you@restaurant.com" value={email} onChange={e=>Semail(e.target.value)} required/></label><label>Password<input type="password" autoComplete="current-password" placeholder="Enter your password" value={password} onChange={e=>Spass(e.target.value)} required/></label>{error&&<div className="error">{error}</div>}<button className="primary wide" disabled={busy}>{busy?'Signing in…':'Sign in'} <span>↗</span></button></form><div className="private"><ShieldCheck size={16}/> Your workspace is private. Accounts are created by your supervisor.</div>{showSetup&&<p className="setup-link">First time here? <Link to="/register">Set up the supervisor account ↗</Link></p>}<div className="auth-bottom"><span>MYSTOCK INVENTORY</span><span>ASK YOUR SUPERVISOR FOR HELP</span></div></div></section></main>
