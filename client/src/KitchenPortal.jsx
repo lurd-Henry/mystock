@@ -29,6 +29,8 @@ function quantities(row) {
 function balance(row) {return Number(row.opening_portions)+Number(row.prepared_portions)-Number(row.used_portions);}
 const rounded=n=>Number(Number(n).toFixed(3));
 const measured=unit=>['kg','g','litres','ml'].includes(unit);
+const todayProductions=production=>(production?.history||[]).filter(h=>lagosDate(new Date(h.produced_at))===lagosDate(new Date()));
+const productionLabel=record=>`${record.meal_name||record.recipe_snapshot?.meal||record.recipe_snapshot?.food_name||'Meal'} · ${new Date(record.produced_at).toLocaleTimeString('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit'})} · ${record.chef_name||'Chef'} · ${record.servings} servings`;
 function UsageDownloads({days,ingredients,production,start,end}) {
   const headings=['Date','Item','Unit','Portion','Used','Remaining'];
   const rows=[
@@ -111,9 +113,10 @@ function UsageRow({row,editable,save,production,availableRows=[]}) {
   const [basis,setBasis]=useState(savedBasis);
   const [portion,setPortion]=useState(String(total)),[used,setUsed]=useState(String(row.used_portions));
   const [status,setStatus]=useState(''),[busy,setBusy]=useState(false),[expanded,setExpanded]=useState(false);
-  const [dialog,setDialog]=useState(false),[mealId,setMeal]=useState(''),[chefId,setChef]=useState('');
+  const [dialog,setDialog]=useState(false),[mealId,setMeal]=useState(''),[chefId,setChef]=useState(''),[productionMode,setProductionMode]=useState('new'),[productionId,setProductionId]=useState('');
   const [servings,setServings]=useState('1'),[notes,setNotes]=useState(''),[search,setSearch]=useState('');
   const [extras,setExtras]=useState([]),[extraId,setExtraId]=useState('');
+  const todayHistory=todayProductions(production);
   const reference=useRef('');
   useEffect(()=>{setPortion(String(total));setUsed(String(row.used_portions));setBasis(savedBasis);},[total,row.used_portions,row.version,savedBasis]);
   const unit=basis==='weight'?row.weight_unit:row.count_unit;
@@ -138,6 +141,7 @@ function UsageRow({row,editable,save,production,availableRows=[]}) {
     try{
       await save(row.id,{total:Number(portion),used:Number(used),version:row.version,portionBasis:basis,
         mealId,chefId,servings:Number(servings),notes,requestId:reference.current,
+        productionId:productionMode==='existing'?productionId:undefined,
         extras:extras.map(e=>({dayId:e.id,version:e.version,quantity:Number(e.quantity)}))});
       reference.current='';setExtras([]);setExtraId('');setDialog(false);setStatus('Saved');
     }catch(e){setStatus(e.message||'Could not save.');}finally{setBusy(false);}
@@ -158,6 +162,7 @@ function UsageRow({row,editable,save,production,availableRows=[]}) {
         {Number(row.item_count)>0&&<option value="count">Count · {row.count_unit||'pieces'}</option>}
       </select>
     </label>
+    {editable&&!canSwitch&&Number(row.weight)>0&&Number(row.item_count)>0&&<small>Measure selection locks after the day is carried forward or usage is recorded, so remaining stock keeps its original unit.</small>}
     <div className="kp-cells">
       <label>Portion ({unit}){editable?<input aria-label={'Portion for '+row.item_name} type="number" min={row.opening_portions} step={basis==='weight'?'0.001':'1'} value={portion} onChange={e=>{setPortion(e.target.value);setStatus('');}}/>:<strong>{total}</strong>}</label>
       <label>Amount used ({unit}){editable?<input aria-label={'Amount used for '+row.item_name} type="number" min="0" step={basis==='weight'?'0.001':'1'} value={used} onChange={e=>{setUsed(e.target.value);setStatus('');}}/>:<strong>{row.used_portions}</strong>}</label>
@@ -166,13 +171,19 @@ function UsageRow({row,editable,save,production,availableRows=[]}) {
     {editable&&<div className="kp-actions"><button className="primary" disabled={busy||!valid} onClick={submit}>Save</button><span role="status">{status}</span></div>}
     {dialog&&<div className="kp-modal-backdrop"><div className="kp-panel kp-usage-dialog" role="dialog" aria-modal="true" aria-label="Link usage to a meal">
       <h3>Link usage to a meal</h3><p>{row.item_name} · {rounded(Number(used)-Number(row.used_portions))} portions used</p>
-      <label>Search meals<input value={search} onChange={e=>setSearch(e.target.value)}/></label>
-      <label>Meal<select value={mealId} onChange={e=>setMeal(e.target.value)}><option value="">Select meal</option>
-        {(production?.meals||[]).filter(m=>m.id===mealId||m.name.toLowerCase().includes(search.toLowerCase())).map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
-      <label>Chef responsible<select value={chefId} onChange={e=>setChef(e.target.value)}><option value="">Select chef</option>
-        {(production?.chefs||[]).map(c=><option key={c.id} value={c.id}>{c.full_name}</option>)}</select></label>
-      <label>Servings prepared<input type="number" min="1" step="1" value={servings} onChange={e=>setServings(e.target.value)}/></label>
-      <label>Notes<input maxLength={1000} value={notes} onChange={e=>setNotes(e.target.value)}/></label>
+      <label>Production entry<select value={productionMode} onChange={e=>{setProductionMode(e.target.value);setProductionId('');setMeal('');setChef('');setServings('1');reference.current='';}}>
+        <option value="new">Start a new meal entry</option><option value="existing" disabled={!todayHistory.length}>Add to a meal produced today</option></select></label>
+      {productionMode==='existing'?<label>Today's meal<select value={productionId} onChange={e=>{
+        const record=todayHistory.find(h=>h.id===e.target.value);setProductionId(e.target.value);setMeal(record?.meal_id||'');setChef(record?.chef_id||'');setServings(String(record?.servings||''));reference.current='';
+      }}><option value="">Select today's production</option>{todayHistory.map(h=><option key={h.id} value={h.id}>{productionLabel(h)}</option>)}</select></label>:<>
+        <label>Search meals<input value={search} onChange={e=>setSearch(e.target.value)}/></label>
+        <label>Meal<select value={mealId} onChange={e=>setMeal(e.target.value)}><option value="">Select meal</option>
+          {(production?.meals||[]).filter(m=>m.id===mealId||m.name.toLowerCase().includes(search.toLowerCase())).map(m=><option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+        <label>Chef responsible<select value={chefId} onChange={e=>setChef(e.target.value)}><option value="">Select chef</option>
+          {(production?.chefs||[]).map(c=><option key={c.id} value={c.id}>{c.full_name}</option>)}</select></label>
+        <label>Servings prepared<input type="number" min="1" step="1" value={servings} onChange={e=>setServings(e.target.value)}/></label>
+        <label>Notes<input maxLength={1000} value={notes} onChange={e=>setNotes(e.target.value)}/></label>
+      </>}
       <p>{extras.length+1} of 30 items</p>
       {extras.map((e,i)=><div className="kp-panel" key={e.id}><b>{e.item_name}</b>
         <label>Portions used<input type="number" min="0.001" step="0.001" max={e.available} value={e.quantity}
@@ -186,7 +197,7 @@ function UsageRow({row,editable,save,production,availableRows=[]}) {
           if(item)setExtras(old=>[...old,{id:item.id,version:item.version,item_name:item.item_name,available:balance(item),quantity:''}]);
           setExtraId('');
         }}>Add ingredient</button></>}
-      <div className="kp-actions"><button className="primary" disabled={busy||!mealId||!chefId||!Number.isSafeInteger(Number(servings))||Number(servings)<1||
+      <div className="kp-actions"><button className="primary" disabled={busy||(productionMode==='existing'?!productionId:!mealId||!chefId||!Number.isSafeInteger(Number(servings))||Number(servings)<1)||
         extras.some(e=>!Number.isFinite(Number(e.quantity))||Number(e.quantity)<=0||Number(e.quantity)>e.available)}
         onClick={confirmUsage}>Confirm usage</button><button disabled={busy} onClick={()=>setDialog(false)}>Cancel</button>
         <span role="status">{status}</span></div>
