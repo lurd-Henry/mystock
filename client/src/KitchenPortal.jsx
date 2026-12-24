@@ -120,15 +120,18 @@ function UsageRow({row,editable,save,production,availableRows=[]}) {
   const reference=useRef('');
   useEffect(()=>{setPortion(String(total));setUsed(String(row.used_portions));setBasis(savedBasis);},[total,row.used_portions,row.version,savedBasis]);
   const unit=basis==='weight'?row.weight_unit:row.count_unit;
-  const canSwitch=editable&&!row.previous_day_id&&Number(row.opening_portions)===0&&Number(row.used_portions)===0;
+  const canSwitch=editable&&Number(row.weight)>0&&Number(row.item_count)>0;
+  const factor=basis===savedBasis?1:basis==='count'?Number(row.item_count)/Number(row.weight):Number(row.weight)/Number(row.item_count);
+  const opening=rounded(Number(row.opening_portions)*factor);
+  const priorUsed=rounded(Number(row.used_portions)*factor);
   const precise=v=>Number.isFinite(Number(v))&&Math.abs(Number(v)*1000-Math.round(Number(v)*1000))<0.0001;
   const valid=portion!==''&&used!==''&&precise(portion)&&precise(used)&&
-    Number(portion)>=Number(row.opening_portions)&&Number(used)>=0&&Number(used)<=Number(portion)&&
+    Number(portion)>=opening&&Number(used)>=priorUsed&&Number(used)<=Number(portion)&&
     (basis!=='count'||Number.isInteger(Number(portion))&&Number.isInteger(Number(used)));
   async function submit() {
     if(!valid){setStatus('Used must be between zero and the total portions.');return;}
-    if(Number(used)<Number(row.used_portions)){setStatus('Recorded usage cannot be reduced.');return;}
-    if(Number(used)>Number(row.used_portions)){setDialog(true);return;}
+    if(Number(used)<priorUsed){setStatus('Recorded usage cannot be reduced.');return;}
+    if(Number(used)>priorUsed){setDialog(true);return;}
     setBusy(true);setStatus('Saving…');
     try {await save(row.id,{total:Number(portion),used:Number(used),version:row.version,portionBasis:basis});setStatus('Saved');}
     catch(e){setStatus(e.message||'Could not save.');}
@@ -154,17 +157,19 @@ function UsageRow({row,editable,save,production,availableRows=[]}) {
       <p>Portions {total} · Used {row.used_portions} · Remaining {balance(row)}</p>
     </details>
     <label>Portion measure
-      <select value={basis} disabled={!canSwitch} onChange={e=>{
-        const next=e.target.value;setBasis(next);setPortion(String(Number(next==='weight'?row.weight:row.item_count)));
-        setUsed('0');setStatus('');
+      <select value={basis} disabled={!editable||!canSwitch} onChange={e=>{
+        const next=e.target.value,ratio=next===basis?1:next==='count'?Number(row.item_count)/Number(row.weight):Number(row.weight)/Number(row.item_count);
+        const nextPortion=rounded(Number(portion)*ratio),nextUsed=rounded(Number(used)*ratio);
+        const nextOpening=rounded(Number(row.opening_portions)*(next===savedBasis?1:next==='count'?Number(row.item_count)/Number(row.weight):Number(row.weight)/Number(row.item_count)));
+        if(next==='count'&&![nextPortion,nextUsed,nextOpening].every(Number.isInteger)){setStatus('This balance does not convert to a whole count. Keep weight selected.');return;}
+        setBasis(next);setPortion(String(nextPortion));setUsed(String(nextUsed));setStatus('');
       }}>
         {Number(row.weight)>0&&<option value="weight">Weight · {row.weight_unit||'kg'}</option>}
         {Number(row.item_count)>0&&<option value="count">Count · {row.count_unit||'pieces'}</option>}
       </select>
     </label>
-    {editable&&!canSwitch&&Number(row.weight)>0&&Number(row.item_count)>0&&<small>Measure selection locks after the day is carried forward or usage is recorded, so remaining stock keeps its original unit.</small>}
     <div className="kp-cells">
-      <label>Portion ({unit}){editable?<input aria-label={'Portion for '+row.item_name} type="number" min={row.opening_portions} step={basis==='weight'?'0.001':'1'} value={portion} onChange={e=>{setPortion(e.target.value);setStatus('');}}/>:<strong>{total}</strong>}</label>
+      <label>Portion ({unit}){editable?<input aria-label={'Portion for '+row.item_name} type="number" min={opening} step={basis==='weight'?'0.001':'1'} value={portion} onChange={e=>{setPortion(e.target.value);setStatus('');}}/>:<strong>{total}</strong>}</label>
       <label>Amount used ({unit}){editable?<input aria-label={'Amount used for '+row.item_name} type="number" min="0" step={basis==='weight'?'0.001':'1'} value={used} onChange={e=>{setUsed(e.target.value);setStatus('');}}/>:<strong>{row.used_portions}</strong>}</label>
       <div>Remaining<strong>{valid?rounded(Number(portion)-Number(used)):'-'} {unit}</strong></div>
     </div>
