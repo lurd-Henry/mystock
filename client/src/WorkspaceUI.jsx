@@ -39,6 +39,7 @@ export function StockIllustration({className=''}) {
 
 export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd, children, search, setSearch}) {
   const supervisor = auth.user.role === 'inventory_supervisor';
+  const admin = auth.user.role === 'admin';
   const [alerts, setAlerts] = useState(false);
   const [sidebarOpen,setSidebarOpen]=useState(false);
   const searchRef = useRef(null);
@@ -83,7 +84,7 @@ export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd
     ['overview', 'Overview', LayoutGrid], ['inventory', 'All inventory', Package],
     ['supply', 'Daily Supply', CalendarDays],
     ['purchase', 'Daily Purchase', ShoppingBag],
-    ...(supervisor ? [['ingredients','Ingredients',ClipboardList],['kitchenSupplies','Kitchen equipment & crockery',Package],['badStock','Bad / Spoilt Stocks',TriangleAlert]] : []),
+    ...(['inventory_supervisor','admin'].includes(auth.user.role) ? [['ingredients','Ingredients',ClipboardList],['kitchenSupplies','Kitchen equipment & crockery',Package],['badStock','Bad / Spoilt Stocks',TriangleAlert]] : []),
     ...(supervisor ? [['restock', 'Purchase schedule', ShoppingBag]] : []),
     ...(supervisor ? [['deduct','Deduct stock',ArrowDownLeft]] : []),
     ...(['inventory_supervisor','admin','chef'].includes(auth.user.role) ? [['activity','Daily Activity Log',ClipboardList]] : []),
