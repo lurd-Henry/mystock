@@ -136,10 +136,11 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
     const day=(await db.query(daySelect+' WHERE b.team_id=$1 AND d.id=$2 FOR UPDATE OF d',[teamId,dayId])).rows[0];
     if(!day||day.usage_date!==today)throw new Error("Only today's received stock can be edited.");
     if(day.version!==version)throw new Error('This entry changed. Refresh before saving.');
-    const basis=portionBasis||day.portion_basis||(Number(day.weight)>0?'weight':'count');
+    const savedBasis=day.portion_basis||(Number(day.weight)>0?'weight':'count');
+    const basis=portionBasis||savedBasis;
     if(!['weight','count'].includes(basis)||Number(basis==='weight'?day.weight:day.item_count)<=0)
       throw new Error('Select a recorded weight or count.');
-    if(basis!==day.portion_basis&&(day.previous_day_id||Number(day.opening_portions)>0||Number(day.used_portions)>0))
+    if(basis!==savedBasis&&(day.previous_day_id||Number(day.opening_portions)>0||Number(day.used_portions)>0))
       throw new Error('The measure cannot change after usage or carry forward.');
     if(basis==='count'&&(!Number.isInteger(total)||!Number.isInteger(used)))
       throw new Error('Count portions must be whole numbers.');
