@@ -106,8 +106,8 @@ export async function updateKitchenDay(pool,teamId,actorId,dayId,{total,used,ver
     if (!day || day.usage_date!==today) throw new Error('Only today’s usage can be edited.');
     if (version!==day.version) throw new Error('This entry changed. Reload it before saving.');
     const change=portionUpdate(day,total,used);
-    await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used)
-      VALUES($1,$2,$3,$4,$5,$6)`,[day.id,actorId,day.prepared_portions,change.prepared,day.used_portions,change.used]);
+    await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used,old_portion_basis,new_portion_basis)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$7)`,[day.id,actorId,day.prepared_portions,change.prepared,day.used_portions,change.used,day.portion_basis]);
     await db.query(`UPDATE kitchen_usage_days SET prepared_portions=$2,used_portions=$3,version=version+1,updated_at=NOW()
       WHERE id=$1`,[day.id,change.prepared,change.used]);
     return {...day,prepared_portions:change.prepared,used_portions:change.used,remaining:change.remaining,version:day.version+1};
@@ -140,12 +140,20 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
     const basis=portionBasis||savedBasis;
     if(!['weight','count'].includes(basis)||Number(basis==='weight'?day.weight:day.item_count)<=0)
       throw new Error('Select a recorded weight or count.');
-    if(basis!==savedBasis&&(day.previous_day_id||Number(day.opening_portions)>0||Number(day.used_portions)>0))
-      throw new Error('The measure cannot change after usage or carry forward.');
+    if(basis!==savedBasis&&(!(Number(day.weight)>0)||!(Number(day.item_count)>0)))
+      throw new Error('This item needs both weight and count to change its measure.');
+    const ratio=basis===savedBasis?1:basis==='count'?Number(day.item_count)/Number(day.weight):Number(day.weight)/Number(day.item_count);
+    const convert=value=>Math.round(Number(value)*ratio*1000)/1000;
+    const opening=basis===savedBasis?Number(day.opening_portions):convert(day.opening_portions);
+    const prepared=basis===savedBasis?Number(day.prepared_portions):convert(day.prepared_portions);
+    const previousUsed=basis===savedBasis?Number(day.used_portions):convert(day.used_portions);
+    if(basis==='count'&&![opening,prepared,previousUsed].every(Number.isInteger))
+      throw new Error('This balance does not convert to a whole count. Keep weight selected.');
     if(basis==='count'&&(!Number.isInteger(total)||!Number.isInteger(used)))
       throw new Error('Count portions must be whole numbers.');
-    const change=portionUpdate(day,total,used);
-    const oldUsed=Number(day.used_portions);
+    const adjustedDay={...day,opening_portions:opening,prepared_portions:prepared,used_portions:previousUsed};
+    const change=portionUpdate(adjustedDay,total,used);
+    const oldUsed=previousUsed;
     if(used<oldUsed)throw new Error('Recorded meal usage cannot be reduced here.');
     const delta=Math.round((used-oldUsed)*1000)/1000;
     if(extras.length&&delta<=0)throw new Error('Enter usage for the first item.');
@@ -171,8 +179,8 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
         if(!Number.isFinite(amount)||amount<=0||Math.abs(amount*1000-Math.round(amount*1000))>0.0001)
           throw new Error('Enter a positive quantity for each item.');
         const next=portionUpdate(other,otherTotal,nextUsed);
-        await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used)
-          VALUES($1,$2,$3,$3,$4,$5)`,[other.id,actorId,other.prepared_portions,other.used_portions,nextUsed]);
+        await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used,old_portion_basis,new_portion_basis)
+          VALUES($1,$2,$3,$3,$4,$5,$6,$6)`,[other.id,actorId,other.prepared_portions,other.used_portions,nextUsed,other.portion_basis]);
         await db.query('UPDATE kitchen_usage_days SET used_portions=$2,version=version+1,updated_at=NOW() WHERE id=$1',[other.id,nextUsed]);
         lines.push({kind:'received',id:other.item_id,name:other.item_name,quantity:amount,unit:other.portion_basis==='count'?other.count_unit:other.weight_unit,
           remaining:next.remaining,batchId:other.batch_id,dayId:other.id});
@@ -196,8 +204,8 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
           if(prior?.production_id!==productionId)throw new Error('This usage reference was already used.');
           return {ok:true,productionId};
         }
-        const merged=new Map(existingLines.map(line=>[`received:${line.dayId||line.id}`,line]));
-        for(const line of lines){const key=`received:${line.dayId||line.id}`,prior=merged.get(key);
+        const merged=new Map(existingLines.map(line=>[`received:${line.dayId||line.id}:${line.unit}`,line]));
+        for(const line of lines){const key=`received:${line.dayId||line.id}:${line.unit}`,prior=merged.get(key);
           merged.set(key,prior?{...line,quantity:Math.round((Number(prior.quantity)+Number(line.quantity))*1000)/1000}:line);}
         await db.query('UPDATE food_production_records SET consumption_snapshot=$2::jsonb WHERE id=$1',[productionId,JSON.stringify([...merged.values()])]);
       }else{
@@ -209,10 +217,10 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
         savedProductionId=production.id;
       }
     }
-    await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used)
-      VALUES($1,$2,$3,$4,$5,$6)`,[day.id,actorId,day.prepared_portions,change.prepared,day.used_portions,used]);
-    await db.query(`UPDATE kitchen_usage_days SET prepared_portions=$2,used_portions=$3,portion_basis=$4,version=version+1,updated_at=NOW()
-      WHERE id=$1`,[day.id,change.prepared,used,basis]);
+    await db.query(`INSERT INTO kitchen_usage_history(day_id,changed_by,old_prepared,new_prepared,old_used,new_used,old_portion_basis,new_portion_basis)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,[day.id,actorId,day.prepared_portions,change.prepared,day.used_portions,used,savedBasis,basis]);
+    await db.query(`UPDATE kitchen_usage_days SET opening_portions=$2,prepared_portions=$3,used_portions=$4,portion_basis=$5,version=version+1,updated_at=NOW()
+      WHERE id=$1`,[day.id,opening,change.prepared,used,basis]);
     return {ok:true,productionId:productionId||savedProductionId};
   });
 }
