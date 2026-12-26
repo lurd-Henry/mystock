@@ -15,8 +15,13 @@ try {
   const delivery=await deliverStockEmails(pool,async message=>{
     const generated=new Date();
     const attachment=restockPdf(restockItems(levels,message.team_id),generated);
-    await mailer.sendMail({from:`MyStock <${GMAIL_USER}>`,to:message.recipient,subject:message.subject,text:message.body,
-      messageId:`<${message.id}@mystock>`,attachments:[{filename:'list-of-items-for-restock-'+generated.toISOString().slice(0,10)+'.pdf',content:attachment,contentType:'application/pdf'}]});
+    try {
+      await mailer.sendMail({from:`MyStock <${GMAIL_USER}>`,to:message.recipient,subject:message.subject,text:message.body,
+        messageId:`<${message.id}@mystock>`,attachments:[{filename:'list-of-items-for-restock-'+generated.toISOString().slice(0,10)+'.pdf',content:attachment,contentType:'application/pdf'}]});
+    } catch (error) {
+      console.error('Gmail delivery failed:', error.code || 'unknown', 'SMTP status:', error.responseCode || 'unavailable');
+      throw error;
+    }
   });
   if(delivery.failed)throw new Error(`${delivery.failed} email${delivery.failed===1?'':'s'} could not be sent; they remain queued for retry.`);
   console.log(`Daily stock digest run complete; ${queued} supervisor message${queued===1?'':'s'} queued, ${delivery.delivered} delivered.`);
