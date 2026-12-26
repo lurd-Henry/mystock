@@ -15,6 +15,11 @@ const {
 } = process.env;
 
 try {
+  console.log('Testing database connection...');
+
+await pool.query('SELECT 1');
+
+console.log('Database connection successful');
   if (!GMAIL_USER || !GMAIL_APP_PASSWORD || !APP_URL) {
     throw new Error('Missing email configuration');
   }
