@@ -16,17 +16,23 @@ jobs:
   send-stock-emails:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+
     defaults:
       run:
         working-directory: server
+
     steps:
       - uses: actions/checkout@v6
+
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+
       - run: npm ci
-      - name: Send stock reminders
-        run: npm run stock-email:daily
+
+      - run: npm install --no-save --package-lock=false exceljs@4.4.0
+
+      - run: npm run stock-email:daily
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
