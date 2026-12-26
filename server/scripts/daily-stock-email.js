@@ -93,20 +93,18 @@ try {
         messageId: `<${message.id}@mystock>`,
 
         attachments: [
-          {
-  filename: `MyStock-Report-${reportDate}.pdf`,
-  content: restockPdf(items, date),
-  contentType: 'application/pdf'
-}
-          {
-            filename: `MyStock-Report-${reportDate}.xlsx`,
-
-            content: excel,
-
-            contentType:
-              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-          }
-        ]
+  {
+    filename: `MyStock-Report-${reportDate}.xlsx`,
+    content: excel,
+    contentType:
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  },
+  {
+    filename: `MyStock-Report-${reportDate}.pdf`,
+    content: restockPdf(items, date),
+    contentType: 'application/pdf'
+  }
+]
       });
     }
   );
