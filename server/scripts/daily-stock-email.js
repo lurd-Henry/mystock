@@ -125,9 +125,3 @@ try {
 } finally {
   await pool.end();
 }
-
-  process.exitCode = 1;
-
-} finally {
-  await pool.end();
-}
