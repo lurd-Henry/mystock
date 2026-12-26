@@ -128,7 +128,15 @@ export async function deliverStockEmails(pool,send) {
         delivered_at=CASE WHEN $2='sent' THEN NOW() ELSE NULL END WHERE id=$1`,[id,status]);
       await db.query('COMMIT');
       if(status==='sent')delivered++;
-    }catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}
+    }catch (error) {
+  console.error('Stock email delivery failed', {
+    code: error.code ?? 'UNKNOWN',
+    responseCode: error.responseCode ?? null
+  });
+
+  status = 'failed';
+  failed++;
+}
   }
   return {delivered,failed};
 }
