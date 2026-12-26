@@ -120,10 +120,11 @@ try {
   }
 
 } catch (error) {
-  console.error(
-    'Stock email failed:',
-    error.message
-  );
+  console.error('Stock email failed:', error.message);
+  process.exitCode = 1;
+} finally {
+  await pool.end();
+}
 
   process.exitCode = 1;
 
