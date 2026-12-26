@@ -1,5 +1,6 @@
 import pool from '../config/db.js';
 import nodemailer from 'nodemailer';
+import { restockPdf } from '../restock-pdf.js';
 
 import {
   queueDailyStockEmails,
@@ -92,6 +93,11 @@ try {
         messageId: `<${message.id}@mystock>`,
 
         attachments: [
+          {
+  filename: `MyStock-Report-${reportDate}.pdf`,
+  content: restockPdf(items, date),
+  contentType: 'application/pdf'
+}
           {
             filename: `MyStock-Report-${reportDate}.xlsx`,
 
