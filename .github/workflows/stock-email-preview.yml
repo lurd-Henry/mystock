@@ -1,0 +1,116 @@
+name: Preview MyStock Email
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        working-directory: server
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - run: npm ci
+
+      - run: npm install --no-save --package-lock=false exceljs@4.4.0
+
+      - name: Send preview email
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          APP_URL: ${{ secrets.APP_URL }}
+        run: |
+          node --input-type=module <<'NODE'
+          import nodemailer from 'nodemailer';
+          import {
+            buildStockEmail,
+            buildStockExcel
+          } from './stock-report-format.js';
+
+          const items = [
+            {
+              name: 'Chicken',
+              category: 'Meat',
+              quantity: 0,
+              unit: 'kg',
+              threshold: 5
+            },
+            {
+              name: 'Rice',
+              category: 'Grains',
+              quantity: 0,
+              unit: 'kg',
+              threshold: 10
+            },
+            {
+              name: 'Cooking Oil',
+              category: 'Cooking supplies',
+              quantity: 2,
+              unit: 'litres',
+              threshold: 5
+            },
+            {
+              name: 'Tomatoes',
+              category: 'Vegetables',
+              quantity: 3,
+              unit: 'kg',
+              threshold: 6
+            },
+            {
+              name: 'Salt',
+              category: 'Seasoning',
+              quantity: 1,
+              unit: 'kg',
+              threshold: 3
+            }
+          ];
+
+          const date = new Date();
+
+          const html = buildStockEmail(
+            items,
+            process.env.APP_URL,
+            date
+          );
+
+          const excel = await buildStockExcel(items, date);
+
+          const mailer = nodemailer.createTransport({
+            host: 'smtp.gmail.com',
+            port: 465,
+            secure: true,
+            auth: {
+              user: process.env.GMAIL_USER,
+              pass: process.env.GMAIL_APP_PASSWORD
+            }
+          });
+
+          await mailer.sendMail({
+            from: `MyStock <${process.env.GMAIL_USER}>`,
+            to: process.env.GMAIL_USER,
+            subject: '[PREVIEW] MyStock Inventory Report',
+            text: 'This is a sample inventory report.',
+            html,
+            attachments: [
+              {
+                filename: 'MyStock-Preview.xlsx',
+                content: excel,
+                contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+              }
+            ]
+          });
+
+          console.log('Preview email sent successfully.');
+          NODE
