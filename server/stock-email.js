@@ -2,14 +2,37 @@ import { randomUUID } from 'node:crypto';
 import { readKitchenDays } from './kitchen-ledger.js';
 
 export function stockLevel(quantity,threshold) {
+  if(quantity==null||quantity===''||!Number.isFinite(Number(quantity)))return 'ok';
   if(Number(quantity)<=0)return 'out';
   return threshold!=null&&Number(threshold)>0&&Number(quantity)<=Number(threshold)?'low':'ok';
+}
+// Inventory weight and count share an item ID. Pick the most urgent measured
+// balance, keeping the selected unit and its own threshold together.
+export function consolidateStockLevels(rows) {
+  const groups=new Map();
+  const rank={out:2,low:1,ok:0};
+  for(const row of rows){
+    const inventory=/^(weight|count):(.+)$/.exec(row.item_key);
+    const kitchen=/^kitchen:(.+):(weight|count)$/.exec(row.item_key);
+    const key=inventory?`inventory:${inventory[2]}`:kitchen?`kitchen:${kitchen[1]}`:row.item_key;
+    const candidate={...row,item_key:key};
+    const group=JSON.stringify([row.team_id,key]);
+    const previous=groups.get(group);
+    const level=stockLevel(row.quantity,row.threshold);
+    const previousLevel=previous?stockLevel(previous.quantity,previous.threshold):null;
+    if(!previous||rank[level]>rank[previousLevel]||
+      (rank[level]===rank[previousLevel]&&level==='low'&&
+        Number(row.quantity)/Number(row.threshold)<Number(previous.quantity)/Number(previous.threshold))){
+      groups.set(group,candidate);
+    }
+  }
+  return [...groups.values()];
 }
 export async function listStockLevels(pool) {
   const date=lagosDate();
   const teams=(await pool.query('SELECT id FROM teams')).rows;
   for(const team of teams)await readKitchenDays(pool,team.id,date,date);
-  return (await pool.query(`SELECT i.team_id,'ingredient:'||i.id AS item_key,i.name,i.stock_unit AS unit,
+  const rows=(await pool.query(`SELECT i.team_id,'ingredient:'||i.id AS item_key,i.name,i.stock_unit AS unit,
       i.stock_quantity AS quantity,COALESCE(i.low_stock_threshold,(
         SELECT m.new_quantity/2 FROM ingredient_stock_movements m WHERE m.ingredient_id=i.id
           AND m.action IN ('opening','restock') ORDER BY m.created_at DESC LIMIT 1
@@ -19,9 +42,10 @@ export async function listStockLevels(pool) {
     FROM kitchen_supply_register WHERE archived_at IS NULL AND available_quantity IS NOT NULL
     UNION ALL SELECT team_id,'weight:'||id,item_name,unit,quantity,minimum_stock,category
     FROM inventory_items WHERE archived_at IS NULL AND unit IS NOT NULL
+      AND (quantity>0 OR minimum_stock>0 OR initial_weight>0)
     UNION ALL SELECT team_id,'count:'||id,item_name,count_unit,count_quantity,minimum_count_quantity,category
     FROM inventory_items WHERE archived_at IS NULL AND count_unit IS NOT NULL
-      AND (count_quantity>0 OR minimum_count_quantity>0 OR initial_count IS NOT NULL)
+      AND (count_quantity>0 OR minimum_count_quantity>0 OR initial_count>0)
     UNION ALL SELECT b.team_id,'kitchen:'||b.item_id||':'||COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END),
       b.item_name,CASE WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight' THEN b.weight_unit ELSE b.count_unit END,
       SUM(GREATEST(0,d.opening_portions+d.prepared_portions-d.used_portions)),
@@ -33,6 +57,7 @@ export async function listStockLevels(pool) {
     ) d ON TRUE JOIN inventory_items i ON i.id=b.item_id AND i.archived_at IS NULL
     GROUP BY b.team_id,b.item_id,b.item_name,b.weight_unit,b.count_unit,
       COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)`,[date])).rows;
+  return consolidateStockLevels(rows);
 }
 export function restockItems(items,team) {
   return items.filter(i=>i.team_id===team&&stockLevel(i.quantity,i.threshold)!=='ok')
@@ -112,90 +137,23 @@ export async function queueStockEmails(pool,baseUrl) {
   }
 }
 // The provider callback receives the stable message ID for delivery deduplication.
-export async function deliverStockEmails(pool, send) {
-  const ids = (await pool.query(`
-    SELECT id FROM stock_email_outbox
-    WHERE status <> 'sent' AND attempts < 5
-    ORDER BY created_at
-    LIMIT 100
-  `)).rows;
-
-  let delivered = 0;
-  let failed = 0;
-
-  for (const { id } of ids) {
-    const db = await pool.connect();
-    let connectionError;
-
-    const onError = error => {
-      connectionError = error;
-    };
-
-    db.on('error', onError);
-
-    try {
+export async function deliverStockEmails(pool,send) {
+  const ids=(await pool.query("SELECT id FROM stock_email_outbox WHERE status<>'sent' AND attempts<5 ORDER BY created_at LIMIT 100")).rows;
+  let delivered=0,failed=0;
+  for(const {id} of ids){
+    const db=await pool.connect();
+    try{
       await db.query('BEGIN');
-
-      const message = (await db.query(`
-        SELECT * FROM stock_email_outbox
-        WHERE id = $1
-          AND status <> 'sent'
-          AND attempts < 5
-        FOR UPDATE SKIP LOCKED
-      `, [id])).rows[0];
-
-      if (!message) {
-        await db.query('COMMIT');
-        continue;
-      }
-
-      let status = 'sent';
-
-      try {
-        await send(message);
-      } catch (error) {
-        console.error('Email delivery failed', {
-          code: error.code ?? 'UNKNOWN',
-          responseCode: error.responseCode ?? null
-        });
-
-        status = 'failed';
-      }
-
-      if (connectionError) throw connectionError;
-
-      await db.query(`
-        UPDATE stock_email_outbox
-        SET status = $2,
-            attempts = attempts + 1,
-            delivered_at = CASE
-              WHEN $2 = 'sent' THEN NOW()
-              ELSE NULL
-            END
-        WHERE id = $1
-      `, [id, status]);
-
+      const message=(await db.query(`SELECT * FROM stock_email_outbox
+        WHERE id=$1 AND status<>'sent' AND attempts<5 FOR UPDATE SKIP LOCKED`,[id])).rows[0];
+      if(!message){await db.query('COMMIT');continue;}
+      let status='sent';
+      try{await send(message);}catch{status='failed';failed++;}
+      await db.query(`UPDATE stock_email_outbox SET status=$2,attempts=attempts+1,
+        delivered_at=CASE WHEN $2='sent' THEN NOW() ELSE NULL END WHERE id=$1`,[id,status]);
       await db.query('COMMIT');
-
-      if (status === 'sent') delivered++;
-      else failed++;
-
-    } catch (error) {
-      connectionError = error;
-
-      try {
-        await db.query('ROLLBACK');
-      } catch {
-        // The connection may already be closed.
-      }
-
-      throw error;
-
-    } finally {
-      db.release(connectionError);
-      db.removeListener('error', onError);
-    }
+      if(status==='sent')delivered++;
+    }catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}
   }
-
-  return { delivered, failed };
+  return {delivered,failed};
 }
