@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { downloadPdf } from './report-downloads.js';
 import { downloadXlsx } from './xlsx-download.js';
+import { ReportActions } from './ReportActions.jsx';
 import { filterBadStock } from './bad-stock-filter.js';
 import './fitmeals-registers.css';
 
@@ -159,20 +160,20 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock,onResupply
   }catch(e){setError(e.message);}finally{setBusy(false);}}
   return <section className="fm-register content"><div className="page-title"><div><div className="kicker">STOCK MONITORING</div><h1>Bad / Spoilt Stocks</h1>
     <p>Ingredient spoilage stays pending until the chef processes its deduction.</p></div><button className="primary" onClick={start}><Plus size={16}/> Record spoilage</button></div>
-    <div className="kp-date"><button disabled={loading||!rows.length} onClick={()=>downloadPdf('bad-stock',{title:'Bad / Spoilt Stocks',restaurant:'MyStock',period:'Recorded stock',headings,rows:exportRows()})}>Download PDF</button>
-      <button disabled={loading||!rows.length} onClick={()=>downloadXlsx('all-bad-stock',headings,exportRows())}>Download All Bad Stock</button></div>
-    <div className="kp-date"><label>From Date<input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
+    <ReportActions disabled={loading||!rows.length} onPdf={()=>downloadPdf('bad-stock',{title:'Bad / Spoilt Stocks',restaurant:'MyStock',period:'Recorded stock',headings,rows:exportRows()})}
+      onExcel={()=>downloadXlsx('all-bad-stock',headings,exportRows())} excelLabel="Download All Bad Stock"/>
+    <div className="report-fields"><label>From Date<input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
       <label>To Date<input type="date" min={from} value={to} onChange={e=>setTo(e.target.value)}/></label>
       <label>Search<input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>
-      <button onClick={()=>{setFrom('');setTo('');setSearch('');}}>Clear filters</button></div>
+      <button className="secondary" onClick={()=>{setFrom('');setTo('');setSearch('');}}>Clear filters</button></div>
     <Feedback error={loadError||(!open?error:'')} message={message}/>
     {loading&&!rows.length?<p>Loading records…</p>:<div className="fm-table-wrap"><table><thead><tr><th>Item</th><th>Original</th><th>Resupplied</th><th>Outstanding</th><th>Reason</th><th>Resupply status</th><th>Recorded</th><th>Actions</th></tr></thead>
       <tbody>{visible.map(r=><tr key={r.id}><td><b>{r.item_name}</b></td><td>{amount(r.quantity)} {r.unit}</td><td>{amount(r.resupplied_quantity)} {r.unit}</td>
         <td>{amount(r.outstanding_quantity)} {r.unit}</td><td>{r.reason||'—'}</td><td><span className="kp-tag">{r.resupply_status}</span></td>
         <td>{new Date(r.recorded_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'})} WAT</td><td>
-          <button disabled={r.status==='pending'||r.resupply_status==='Fully Resupplied'} onClick={()=>r.resupply_required?onResupply(r.id):beginConfig(r)}>Resupply</button>
-          <button onClick={async()=>{try{setHistory({name:r.item_name,rows:(await manage('badStockHistory',{id:r.id})).rows});}catch(e){setError(e.message);}}}>History</button>
-          <button onClick={()=>beginConfig(r)}>Settings</button></td></tr>)}</tbody></table>{!visible.length&&<p>No matching spoilage records.</p>}</div>}
+          <button className="secondary report-small-action" disabled={r.status==='pending'||r.resupply_status==='Fully Resupplied'} onClick={()=>r.resupply_required?onResupply(r.id):beginConfig(r)}>Resupply</button>
+          <button className="secondary report-small-action" onClick={async()=>{try{setHistory({name:r.item_name,rows:(await manage('badStockHistory',{id:r.id})).rows});}catch(e){setError(e.message);}}}>History</button>
+          <button className="secondary report-small-action" onClick={()=>beginConfig(r)}>Settings</button></td></tr>)}</tbody></table>{!visible.length&&<p>No matching spoilage records.</p>}</div>}
     {configure&&<Dialog title={'Resupply settings · '+configure.item_name} onClose={()=>setConfigure(null)}><form className="stack" onSubmit={saveConfig}>
       <label><input type="checkbox" checked={required} onChange={e=>setRequired(e.target.checked)}/> Resupply Required?</label>
       {required&&<><label>Quantity returned for replacement ({configure.unit})<input type="number" min="0.001" max={configure.quantity} step="0.001" value={returned} onChange={e=>setReturned(e.target.value)} placeholder="Original quantity if blank"/></label>

@@ -5,6 +5,7 @@ import { downloadCsv, downloadPdf } from './report-downloads.js';
 import { downloadXlsx } from './xlsx-download.js';
 import { CategoryField, StorageField } from './InventoryFields.jsx';
 import { EditStockDetails } from './StockInventory.jsx';
+import DeductionHistory from './DeductionHistory.jsx';
 import './inventory-workflows.css';
 
 const n = value => Number(value || 0).toLocaleString('en-NG',{maximumFractionDigits:3});
@@ -141,6 +142,7 @@ export function SupervisorDeduction({token,onDone}) {
   const [name,setName]=useState(''),[item,setItem]=useState(null),[chefs,setChefs]=useState([]),[chef,setChef]=useState('');
   const [weight,setWeight]=useState(''),[count,setCount]=useState(''),[notes,setNotes]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const requestId=useRef(crypto.randomUUID());
+  const [historyRevision,setHistoryRevision]=useState(0);
   useEffect(()=>{api('/api/inventory/chefs',{token}).then(d=>setChefs(d.chefs||[])).catch(e=>setError(e.message));},[token]);
   async function select(suggestion) {
     try{const d=await api('/api/inventory/'+suggestion.id,{token});setItem(d.item);setName(d.item.item_name);setWeight('');setCount('');setError('');}
@@ -150,7 +152,7 @@ export function SupervisorDeduction({token,onDone}) {
     e.preventDefault();if(!item){setError('Select an existing inventory item.');return;}
     setBusy(true);setError('');
     try{await api('/api/inventory/'+item.id+'/supervisor-deduction',{token,method:'POST',body:JSON.stringify({amount:Number(weight||0),countAmount:Number(count||0),receivedBy:chef,notes,requestId:requestId.current})});
-      setItem(null);setName('');setWeight('');setCount('');setNotes('');setChef('');requestId.current=crypto.randomUUID();await onDone();
+      setItem(null);setName('');setWeight('');setCount('');setNotes('');setChef('');requestId.current=crypto.randomUUID();setHistoryRevision(v=>v+1);await onDone();
     }catch(err){setError(err.message);}finally{setBusy(false);}
   }
   return <div className="content workflow-page"><div className="page-title"><div><div className="kicker">INVENTORY OPERATIONS</div><h1>Deduct stock</h1><p>Record stock taken by a chef on their behalf.</p></div></div>
@@ -162,7 +164,7 @@ export function SupervisorDeduction({token,onDone}) {
       <label>Chef receiving stock<select required value={chef} onChange={e=>setChef(e.target.value)}><option value="">Select chef</option>{chefs.map(c=><option key={c.id} value={c.id}>{c.full_name}</option>)}</select></label>
       <label>Reason or note <small>Optional</small><textarea value={notes} maxLength={1000} onChange={e=>setNotes(e.target.value)}/></label>
       {error&&<div className="error">{error}</div>}<button className="primary" disabled={busy||!item}>{busy?'Recording…':'Confirm deduction'}</button>
-    </form></section></div>;
+    </form></section><DeductionHistory token={token} revision={historyRevision}/></div>;
 }
 
 function dateInZone(zone='Africa/Lagos') {
@@ -316,8 +318,13 @@ export function StockAlerts({token,onManage}) {
     {error&&<div className="error">{error}</div>}
     <section className="workflow-panel"><h2>Current alerts</h2>{!data?<p>Loading alerts…</p>:!data.current.length?<p>No active stock alerts.</p>:
       <div className="activity-list">{data.current.map(i=><button key={i.alert_key} disabled={!onManage||!i.team_id} onClick={()=>onManage?.(i,()=>setRevision(v=>v+1))}>
-        <TriangleAlert size={17}/><span><b>{i.item_name}</b><small>Available {n(i.alert_quantity)} {i.alert_unit} · Threshold {n(i.alert_threshold)} {i.alert_unit} · {(i.locations||[]).join(', ')||'No available stock'}{i.unitDiscrepancy?' · Other units tracked separately':''}</small></span>
-        <em className={'alert-level '+i.level}>{levelText[i.level]}</em></button>)}</div>}</section>
+        <TriangleAlert size={17}/><span><b>{i.item_name}</b>{i.report?<span className="location-report">
+          {[[ 'Main Inventory',i.report.main],['Kitchen Storage',i.report.kitchen],['Organisation total',i.report.total]].map(([label,r])=>
+            <span key={label}><strong>{label}</strong> · {r.status==='Not Present'?'Not Present':n(r.quantity)+' '+i.alert_unit+' · '+r.status}
+              {r.threshold!=null?' · Threshold '+n(r.threshold)+' '+i.alert_unit:''}</span>)}</span>:
+          <small>Available {n(i.alert_quantity)} {i.alert_unit} · Threshold {n(i.alert_threshold)} {i.alert_unit}</small>}
+          {i.unitDiscrepancy&&<small>Other units tracked separately</small>}</span>
+        <em className={'alert-level '+i.level}>{i.report?.label||levelText[i.level]}</em></button>)}</div>}</section>
     <section className="workflow-panel"><h2>Alert history</h2>{data&&(!data.history.length?<p>No alert changes recorded.</p>:<div className="activity-list">{data.history.map(a=>
       <div className="alert-history-row" key={a.id}><span><b>{a.item_name}</b><small>{new Date(a.created_at).toLocaleString()}</small></span><em className={'alert-level '+a.level}>{levelText[a.level]}</em></div>)}</div>)}</section>
   </div>;

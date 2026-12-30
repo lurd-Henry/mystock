@@ -30,3 +30,6 @@
 .supply-table td svg { vertical-align:middle; }
 @media(max-width:1050px) { .supply-layout { grid-template-columns:minmax(0,1fr); } .supply-calendar { max-width:420px; } }
 @media(max-width:600px) { .supply-page .page-title { align-items:flex-start; flex-direction:column; gap:12px; } .supply-panel { padding:16px; } }
+.purchase-match{padding:11px 13px;border:1px solid #d7d2ef;border-radius:8px;background:#f3f0ff;color:#302767;font-size:13px;line-height:1.5;display:grid;gap:7px}
+.stack .purchase-option{display:flex;align-items:center;gap:8px;font-weight:500}
+.stack .purchase-option input{width:16px;height:16px;margin:0;accent-color:#5138e5;flex:none}
