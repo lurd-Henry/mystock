@@ -97,7 +97,7 @@ export async function restockIngredient(pool,team,actor,id,input={}) {
     return {quantity:after,unit:measure.unit};
   });
 }
-async function deduct(db,team,actor,id,measure,requestId,spoilageId=null,usageDate=null) {
+export async function deduct(db,team,actor,id,measure,requestId,spoilageId=null,usageDate=null) {
   const row=await ingredient(db,team,id);
   if(requestId){
     const prior=(await db.query('SELECT id,ingredient_id FROM kitchen_ingredient_usage WHERE request_id=$1',[requestId])).rows[0];

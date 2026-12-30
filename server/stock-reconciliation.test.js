@@ -70,6 +70,7 @@ test('6 and 8: 15 items in one report, unchanged checks do not resend',async()=>
   assert.equal(await queueStockEmails(pool,'https://example.com',options),1);
   assert.equal(pool.outbox.length,1);assert.equal(JSON.parse(pool.outbox[0][5]).length,15);
   assert.equal(await queueStockEmails(pool,'https://example.com',options),0);assert.equal(pool.outbox.length,1);
+    assert.equal(await queueStockEmails(pool,'https://example.com',{...options,force:true}),1);assert.equal(pool.outbox.length,2);
   rows=reconcileStock([record('Item 0',0,5)]);
-  assert.equal(await queueStockEmails(pool,'https://example.com',options),1);assert.equal(pool.outbox.length,2);
+    assert.equal(await queueStockEmails(pool,'https://example.com',options),1);assert.equal(pool.outbox.length,3);
 });

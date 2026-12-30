@@ -29,15 +29,15 @@ export function operationalEmail(frequency,module,period,snapshot){
   }
   let headings,rows;
   if(module==='bad_stock'){
-    headings=['Item','Original','Returned','Not returned','Resupplied','Outstanding','Status','Recorded','Recorded by'];
-    rows=snapshot.rows.map(r=>[r.item_name,fmt(r.quantity)+' '+r.unit,r.returned==null?'Not recorded':fmt(r.returned)+' '+r.unit,
+    headings=['Item','Source','Original','Returned','Not returned','Resupplied','Outstanding','Status','Recorded','Recorded by'];
+    rows=snapshot.rows.map(r=>[r.item_name,r.source_location||'Legacy record',fmt(r.quantity)+' '+r.unit,r.returned==null?'Not recorded':fmt(r.returned)+' '+r.unit,
       r.not_returned==null?'Not recorded':fmt(r.not_returned)+' '+r.unit,fmt(r.resupplied_quantity)+' '+r.unit,
       fmt(r.outstanding_quantity)+' '+r.unit,r.resupply_status,time(r.recorded_at),r.recorded_by_name||'Not recorded']);
   }else{
-    headings=['Item','Quantity',...(module==='purchase'?['Total price','Destination']:['Supplier','Bad-stock resupply','Reference']),'Recorded by','Date / time'];
+    headings=['Item','Quantity',...(module==='purchase'?['Total price','Destination']:['Destination','Supplier','Bad-stock resupply','Reference']),'Recorded by','Date / time'];
     rows=snapshot.rows.map(r=>[r.item_name,quantities(r.quantities),...(module==='purchase'?
       [money(r.total_price),r.stock_destination==='kitchen_ingredients'?'Kitchen Ingredients':'Main Inventory']:
-      [r.supplier_name||r.vendor_name||'Not recorded',r.bad_stock_id?(r.reversed_at?'Reversed':'Yes'):'No',r.bad_stock_id||'—']),
+      [r.stock_destination==='kitchen_ingredients'?'Kitchen Ingredients':'Main Inventory',r.supplier_name||r.vendor_name||'Not recorded',r.bad_stock_id?(r.reversed_at?'Reversed':'Yes'):'No',r.bad_stock_id||'-']),
       r.recorded_by_name||'Not recorded',time(r.entry_time)]);
   }
   const eventHead=['Item','Quantity','Action','Date / time','Recorded by','Bad-stock reference'];

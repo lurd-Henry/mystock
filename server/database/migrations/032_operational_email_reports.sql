@@ -1,8 +1,8 @@
 -- Actual supplier returns are independent of replacement eligibility.
 ALTER TABLE bad_stock_records ADD COLUMN IF NOT EXISTS supplier_returned_quantity NUMERIC(12,3)
   CHECK (supplier_returned_quantity >= 0 AND supplier_returned_quantity <= quantity);
-UPDATE bad_stock_records SET supplier_returned_quantity=returned_quantity
-  WHERE supplier_returned_quantity IS NULL AND returned_quantity IS NOT NULL;
+-- Older returned_quantity values may describe the replacement target.
+-- Leave actual supplier returns unknown until staff confirm them.
 
 CREATE TABLE IF NOT EXISTS operational_report_schedule (
   team_id UUID NOT NULL REFERENCES teams(id),

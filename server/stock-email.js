@@ -14,7 +14,7 @@ export function restockItems(items,team){
 
 // One transaction per team serializes state transitions and queues one report.
 // A repeated check with the same statuses does not enqueue another message.
-export async function queueStockEmails(pool,baseUrl,{loadStock=listReconciledStock}={}){
+export async function queueStockEmails(pool,baseUrl,{loadStock=listReconciledStock,force=false}={}){
   const teams=(await pool.query('SELECT id FROM teams')).rows;
   let queued=0;
   for(const {id:team} of teams){
@@ -45,7 +45,7 @@ export async function queueStockEmails(pool,baseUrl,{loadStock=listReconciledSto
         // Removed groups are reset without claiming a physical restock occurred.
       }
       const alerts=restockItems(items,team);
-      if(changed&&alerts.length){
+      if((changed&&alerts.length)||(force&&alerts.length)){
         const recipients=await stockEmailRecipients(db,team);
         const subject=`MyStock stock report · ${alerts.length} item${alerts.length===1?'':'s'} need attention`;
         const body=['MyStock consolidated stock report',...alerts.map(i=>

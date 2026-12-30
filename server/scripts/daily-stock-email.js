@@ -9,7 +9,7 @@ try {
   if(!GMAIL_APP_PASSWORD||!APP_URL)
     throw new Error('Set GMAIL_APP_PASSWORD and APP_URL before running daily stock mail.');
   const mailer=gmailService();
-  const queued=await queueStockEmails(pool,APP_URL);
+  const queued=await queueStockEmails(pool,APP_URL,{force:process.env.SEND_CURRENT_STOCK_REPORT==='true'});
   const delivery=await deliverStockEmails(pool,async message=>{
     const generated=new Date();
     const items=message.report_items;

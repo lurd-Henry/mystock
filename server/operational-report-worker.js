@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { duePeriods, lagosClock, loadOperationalData, buildOperationalSnapshot } from './operational-reports.js';
 import { stockEmailRecipients } from './stock-email.js';
+import { adminRecipients } from './admin-inventory-reports.js';
 
 const frequencies=['daily','weekly','monthly'],modules=['supply','purchase','bad_stock'];
 export async function queueOperationalReports(pool,{now=new Date(),dailyTime='22:00',load=loadOperationalData}={}){
@@ -64,7 +65,7 @@ export async function deliverOperationalReports(pool,send,{max=100}={}){
         ORDER BY attempted_at NULLS FIRST,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`)).rows[0];
     if(!d)break;
     const run=(await pool.query('SELECT *,to_char(period_start,\'YYYY-MM-DD\') AS start,to_char(period_end,\'YYYY-MM-DD\') AS finish FROM operational_report_runs WHERE id=$1',[d.run_id])).rows[0];
-    const authorized=(await stockEmailRecipients(pool,run.team_id)).some(r=>r.email===d.recipient);
+    const authorized=(await (run.module==='admin_inventory'?adminRecipients(pool,run.team_id):stockEmailRecipients(pool,run.team_id))).some(r=>r.email===d.recipient);
     let status='failed',reference=null;
     if(authorized){
       try{

@@ -16,6 +16,8 @@ import { addIngredient, archiveIngredient, deductIngredient, recordBadStock, pro
 import { addMeal, recordMealProduction } from "./meal-production.js";
 import { listReconciledStock, stockLevel, saveIngredientAlias, ingredientMatchReview } from './stock-reconciliation.js';
 import { configureBadStock, badStockHistory } from './bad-stock-resupply.js';
+import { badStockSources, recordLocatedBadStock } from './located-bad-stock.js';
+import { createAdminReportRouter } from './admin-inventory-reports.js';
 
 import pool from "./config/db.js";
 
@@ -56,6 +58,34 @@ app.use("/api/operations", createOperationsRouter({ pool, authenticate, allow })
 app.use("/api/staff", createStaffPermissionsRouter({ pool, authenticate, allow }));
 app.use("/api/daily-supply", createDailySupplyRouter({ pool, authenticate, allow }));
 app.use("/api/daily-purchase", createDailyPurchaseRouter({ pool, authenticate, allow }));
+app.use('/api/admin-reports',createAdminReportRouter({pool,authenticate,allow}));
+app.get('/api/bad-stock/sources',authenticate,allow('admin','inventory_supervisor'),async(req,res)=>{
+    try{res.json({rows:await badStockSources(pool,req.user.teamId)});}
+    catch(error){console.error('Bad-stock sources:',error.message);res.status(500).json({message:'Could not load stock sources.'});}
+});
+app.post('/api/bad-stock',authenticate,allow('admin','inventory_supervisor'),async(req,res)=>{
+    try{res.status(201).json(await recordLocatedBadStock(pool,req.user.teamId,req.user.sub,req.body));}
+    catch(error){
+        if(error.code){console.error('Bad-stock posting failed:',error.code);return res.status(500).json({message:'Could not save bad stock. Please try again or contact your administrator.'});}
+        res.status(400).json({message:error.message});
+    }
+});
+app.get('/api/bad-stock',authenticate,allow('admin','inventory_supervisor'),async(req,res)=>{
+    try{res.json({rows:await listBadStock(pool,req.user.teamId)});}
+    catch{res.status(500).json({message:'Could not load bad-stock records.'});}
+});
+app.post('/api/bad-stock/:id/settings',authenticate,allow('admin','inventory_supervisor'),async(req,res)=>{
+    try{res.json(await configureBadStock(pool,req.user.teamId,req.params.id,req.body));}
+    catch(error){res.status(400).json({message:error.message});}
+});
+app.get('/api/bad-stock/:id/history',authenticate,allow('admin','inventory_supervisor'),async(req,res)=>{
+    try{res.json({rows:await badStockHistory(pool,req.user.teamId,req.params.id)});}
+    catch{res.status(500).json({message:'Could not load resupply history.'});}
+});
+app.post('/api/bad-stock/:id/resupply',authenticate,allow('admin','inventory_supervisor'),async(req,res)=>{
+    req.body={...req.body,badStockId:req.params.id};
+    return saveDailyRegister(pool,'supply',req,res);
+});
 
 function isUsageTracked(item) {
     const category = String(item.category || "").toLowerCase().replace(/[^a-z]/g, "");
@@ -199,7 +229,7 @@ app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (r
             if (action==="ingredientArchive") return res.json(await archiveIngredient(pool,req.user.teamId,req.user.sub,req.body.id,req.body.reason));
             if (action==="ingredientRestock") return res.json(await restockIngredient(pool,req.user.teamId,req.user.sub,req.body.id,req.body.values||{}));
             if (action==="badStockList") return res.json({rows:await listBadStock(pool,req.user.teamId)});
-            if (action==="badStockAdd") return res.status(201).json(await recordBadStock(pool,req.user.teamId,req.user.sub,req.body.values||{}));
+            if (action==="badStockAdd") return res.status(201).json(await recordLocatedBadStock(pool,req.user.teamId,req.user.sub,req.body.values||{}));
             if (action==="badStockConfigure") return res.json(await configureBadStock(pool,req.user.teamId,req.body.id,req.body.values||{}));
             if (action==="badStockHistory") return res.json({rows:await badStockHistory(pool,req.user.teamId,req.body.id)});
             if (action==="ingredientAlias") return res.json(await saveIngredientAlias(pool,req.user.teamId,req.user.sub,req.body.values?.alias,req.body.values?.canonical));
