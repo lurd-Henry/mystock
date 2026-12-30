@@ -82,7 +82,7 @@ function SupplyForm({token,onClose,onSaved,kind,resupplyId}) {
     return()=>{clearTimeout(timer);controller.abort();};
   },[purchase,token,destination,name]);
   const needsDecision=checked&&['suggested','multiple'].includes(match.type);
-  useEffect(()=>{if(purchase)return;api('/api/inventory',{token,method:'POST',body:JSON.stringify({fitMealsAction:'badStockList'})})
+  useEffect(()=>{if(purchase)return;api('/api/bad-stock',{token})
     .then(d=>setBadRows((d.rows||[]).filter(r=>r.resupply_required&&r.status!=='pending'&&Number(r.outstanding_quantity)>0)))
     .catch(e=>setError(e.message));},[token,purchase]);
   useEffect(()=>{if(selectedBad){setName(selectedBad.item_name);setCount('');setWeight('');setVolume('');
@@ -94,7 +94,7 @@ function SupplyForm({token,onClose,onSaved,kind,resupplyId}) {
     setBusy(true);
     try {
       const priceBasis=weight&&count?basis:weight?'weight':'count';
-      const result=await api('/api/inventory',{token,method:'POST',body:JSON.stringify({
+      const result=await api(!purchase&&badId&&badId!=='choose'?'/api/bad-stock/'+badId+'/resupply':'/api/inventory',{token,method:'POST',body:JSON.stringify({
         dailyRegister:kind,itemName:name,count:count||null,countUnit:unit,weightKg:weight||null,volumeLitres:volume||null,requestId:requestId.current,
         category,storageLocation:location,...(!purchase&&badId?{badStockId:badId}:{}),
         ...(purchase?{unitPrice:price,priceBasis,destination,...(needsDecision?(decision==='new'?{createNew:true}:{matchId:decision}):{})}:{})

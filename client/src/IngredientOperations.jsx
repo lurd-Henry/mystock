@@ -130,7 +130,7 @@ export function ManagedSupplies({loadSupplies,manage}) {
           <button className="primary" disabled={busy}>{busy?'Saving…':dialog.type==='archive'?'Confirm delete':'Save quantity'}</button></div></form></Dialog>}
   </section>;
 }
-export function BadStockRegister({loadIngredients,manage,loadBadStock,onResupply}) {
+export function BadStockRegister({loadSources,manage,loadBadStock,onResupply}) {
   const [revision,setRevision]=useState(0),[open,setOpen]=useState(false),[type,setType]=useState('ingredient'),[id,setId]=useState('');
   const [name,setName]=useState(''),[quantity,setQuantity]=useState(''),[unit,setUnit]=useState('kg'),[reason,setReason]=useState('');
   const [error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
@@ -144,14 +144,14 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock,onResupply
   const exportRows=()=>rows.map(r=>[r.item_name,Number(r.quantity),r.unit,r.returned_quantity??'',Number(r.resupplied_quantity),Number(r.outstanding_quantity),r.resupply_status,r.supplier_reference||'',r.reason||'',
     new Date(r.recorded_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'})]);
   const visible=filterBadStock(rows,from,to,search);
-  useEffect(()=>{let active=true;loadIngredients(today()).then(r=>{if(active)setIngredients(r);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[loadIngredients,revision]);
-  const selected=ingredients.find(i=>i.id===id);
+  useEffect(()=>{let active=true;loadSources().then(r=>{if(active)setIngredients(r);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[loadSources,revision]);
+  const selected=ingredients.find(i=>i.type+':'+i.id===id);
   function start(){setType('ingredient');setId('');setName('');setQuantity('');setUnit('kg');setReason('');setRequired(true);setReturned('');setActualReturned('');setSupplier('');setError('');setMessage('');requestId.current=crypto.randomUUID();setOpen(true);}
   async function submit(e){
     e.preventDefault();setBusy(true);setError('');
-    try{await manage('badStockAdd',{values:{ingredientId:type==='ingredient'?id:null,name:type==='other'?name:null,
-      quantity,unit:type==='ingredient'?selected?.stock_unit:unit,reason,resupplyRequired:required,returnedQuantity:required?returned:null,supplierReturnedQuantity:actualReturned,supplierReference:supplier,requestId:requestId.current}});
-      setOpen(false);setMessage(type==='ingredient'?'Spoilage recorded for chef processing.':'Spoilage recorded.');setRevision(v=>v+1);
+    try{await manage('badStockAdd',{values:{sourceType:selected?.type,sourceId:selected?.id,
+      quantity,unit,reason,resupplyRequired:required,returnedQuantity:required?returned:null,supplierReturnedQuantity:actualReturned,supplierReference:supplier,requestId:requestId.current}});
+      setOpen(false);setMessage('Bad stock recorded and deducted from the selected location.');setRevision(v=>v+1);
     }catch(e){setError(e.message);}finally{setBusy(false);}
   }
   function beginConfig(r){setConfigure(r);setRequired(r.resupply_required);setReturned(r.returned_quantity??'');setActualReturned(r.supplier_returned_quantity??'');setSupplier(r.supplier_reference||'');setError('');}
@@ -160,7 +160,7 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock,onResupply
     setConfigure(null);setRevision(v=>v+1);setMessage('Resupply settings saved.');
   }catch(e){setError(e.message);}finally{setBusy(false);}}
   return <section className="fm-register content"><div className="page-title"><div><div className="kicker">STOCK MONITORING</div><h1>Bad / Spoilt Stocks</h1>
-    <p>Ingredient spoilage stays pending until the chef processes its deduction.</p></div><button className="primary" onClick={start}><Plus size={16}/> Record spoilage</button></div>
+    <p>Record spoilage against the stock location where it occurred.</p></div><button className="primary" onClick={start}><Plus size={16}/> Record spoilage</button></div>
     <ReportActions disabled={loading||!rows.length} onPdf={()=>downloadPdf('bad-stock',{title:'Bad / Spoilt Stocks',restaurant:'MyStock',period:'Recorded stock',headings,rows:exportRows()})}
       onExcel={()=>downloadXlsx('all-bad-stock',headings,exportRows())} excelLabel="Download All Bad Stock"/>
     <div className="report-fields"><label>From Date<input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
@@ -169,7 +169,7 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock,onResupply
       <button className="secondary" onClick={()=>{setFrom('');setTo('');setSearch('');}}>Clear filters</button></div>
     <Feedback error={loadError||(!open?error:'')} message={message}/>
     {loading&&!rows.length?<p>Loading records…</p>:<div className="fm-table-wrap"><table><thead><tr><th>Item</th><th>Original</th><th>Returned to supplier</th><th>Resupplied</th><th>Outstanding</th><th>Reason</th><th>Resupply status</th><th>Recorded</th><th>Actions</th></tr></thead>
-      <tbody>{visible.map(r=><tr key={r.id}><td><b>{r.item_name}</b></td><td>{amount(r.quantity)} {r.unit}</td>
+      <tbody>{visible.map(r=><tr key={r.id}><td><b>{r.item_name}</b><br/><small>{r.source_location||'Legacy record'}</small></td><td>{amount(r.quantity)} {r.unit}</td>
         <td>{r.supplier_returned_quantity==null?'Not recorded':amount(r.supplier_returned_quantity)+' '+r.unit}</td><td>{amount(r.resupplied_quantity)} {r.unit}</td>
         <td>{amount(r.outstanding_quantity)} {r.unit}</td><td>{r.reason||'—'}</td><td><span className="kp-tag">{r.resupply_status}</span></td>
         <td>{new Date(r.recorded_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'})} WAT</td><td>
@@ -186,20 +186,21 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock,onResupply
       {history.rows.length?history.rows.map(r=><p key={r.id}>{amount(r.quantity)} {r.unit} · {new Date(r.created_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'})} WAT · {r.confirmed_by_name}{r.reversed_at?' · Reversed: '+r.reversal_reason:''}</p>):<p>No replacement deliveries recorded.</p>}
     </Dialog>}
     {open&&<Dialog title="Record spoilage" onClose={()=>setOpen(false)}><form className="stack" onSubmit={submit}>
-      <label>Item type<select value={type} onChange={e=>{setType(e.target.value);setId('');setQuantity('');}}><option value="ingredient">Ingredient</option><option value="other">Other item</option></select></label>
-      {type==='ingredient'?<label>Ingredient<select required value={id} onChange={e=>setId(e.target.value)}><option value="">Select ingredient</option>
-        {ingredients.filter(i=>i.stock_unit).map(i=><option key={i.id} value={i.id}>{i.name} · {amount(i.stock_quantity)} {i.stock_unit}</option>)}</select></label>:
-        <label>Item name<input required maxLength={150} value={name} onChange={e=>setName(e.target.value)}/></label>}
-      <label>Quantity {type==='ingredient'&&selected?.stock_unit?'('+selected.stock_unit+')':''}<input required type="number" min="0.001" step="0.001"
-        max={type==='ingredient'&&selected?selected.stock_quantity:undefined} value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
-      {type==='other'&&<label>Unit<Unit value={unit} onChange={setUnit}/></label>}
+      <label>Stock item and location<select required value={id} onChange={e=>{
+        const source=ingredients.find(i=>i.type+':'+i.id===e.target.value);
+        setId(e.target.value);setUnit(source?.measures[0]?.unit||'');setQuantity('');
+      }}><option value="">Select stock source</option>
+        {ingredients.map(i=><option key={i.type+':'+i.id} value={i.type+':'+i.id}>{i.name} | {i.location} | {i.measures.map(m=>amount(m.quantity)+' '+m.unit).join(', ')}</option>)}</select></label>
+      {selected&&<label>Measurement unit<select value={unit} onChange={e=>{setUnit(e.target.value);setQuantity('');}}>
+        {selected.measures.map((m,i)=><option key={i} value={m.unit}>{m.unit} | {amount(m.quantity)} available</option>)}</select></label>}
+      <label>Quantity {selected?'('+unit+')':''}<input required type="number" min="0.001" step="0.001"
+        max={selected?.measures.find(m=>m.unit===unit)?.quantity} value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
       <label>Reason (optional)<input maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)}/></label>
       <label>Quantity actually returned to supplier <small>Optional, 0 if none</small><input type="number" min="0" max={quantity||undefined} step="0.001" value={actualReturned} onChange={e=>setActualReturned(e.target.value)}/></label>
       <label><input type="checkbox" checked={required} onChange={e=>setRequired(e.target.checked)}/> Resupply Required?</label>
       {required&&<><label>Quantity returned for replacement (optional)<input type="number" min="0.001" max={quantity||undefined} step="0.001" value={returned} onChange={e=>setReturned(e.target.value)} placeholder="Original quantity if blank"/></label>
         <label>Supplier or reference (optional)<input maxLength={250} value={supplier} onChange={e=>setSupplier(e.target.value)}/></label></>}
-      {type==='other'&&<small>This records the spoilage only. Adjust physical supplies separately.</small>}
-      <Feedback error={error}/><button className="primary" disabled={busy||(type==='ingredient'&&!selected)}>{busy?'Saving…':'Save spoilage'}</button>
+      <Feedback error={error}/><button className="primary" disabled={busy||!selected}>{busy?'Saving…':'Save spoilage'}</button>
     </form></Dialog>}
   </section>;
 }

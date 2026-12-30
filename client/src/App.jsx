@@ -10,6 +10,7 @@ import { SmartAdd, SupervisorDeduction, DailyActivity, StockManagement, StockAle
 import DailySupply from './DailySupply.jsx';
 import KitchenPortal from './KitchenPortal.jsx';
 import { ManagedIngredients, ManagedSupplies, BadStockRegister } from './IngredientOperations.jsx';
+import AdminReports from './AdminReports.jsx';
 
 const roleNames = { admin: 'Administrator', inventory_supervisor: 'Supervisor', chef: 'Chef', hostess: 'Hostess' };
 const isUsageTracked = item => !['stationery','stationary','cutlery','cutleries','tissue','tissues','cleaningmaterial','cleaningmaterials'].includes(String(item.category||'').toLowerCase().replace(/[^a-z]/g,''));
@@ -118,21 +119,28 @@ function Dashboard({auth,onLogout}){
   }catch(e){setError(e.message)}finally{setLoading(false)}},[auth.token,supervisor,admin]);
   const fitMeals=useCallback((action,date,extra={})=>api('/api/inventory',{token:auth.token,method:'POST',
     body:JSON.stringify({fitMealsAction:action,date,...extra})}),[auth.token]);
-  const manage=useCallback((action,extra)=>fitMeals(action,undefined,extra),[fitMeals]);
+  const manage=useCallback((action,extra)=>{
+    if(action==='badStockAdd')return api('/api/bad-stock',{token:auth.token,method:'POST',body:JSON.stringify(extra.values)});
+    if(action==='badStockConfigure')return api('/api/bad-stock/'+extra.id+'/settings',{token:auth.token,method:'POST',body:JSON.stringify(extra.values)});
+    if(action==='badStockHistory')return api('/api/bad-stock/'+extra.id+'/history',{token:auth.token});
+    return fitMeals(action,undefined,extra);
+  },[fitMeals,auth.token]);
   const loadIngredients=useCallback(async date=>(await fitMeals('ingredients',date)).rows,[fitMeals]);
   const loadSupplies=useCallback(async()=>(await fitMeals('supplies')).rows,[fitMeals]);
-  const loadBadStock=useCallback(async()=>(await fitMeals('badStockList')).rows,[fitMeals]);
+  const loadBadStock=useCallback(async()=>(await api('/api/bad-stock',{token:auth.token})).rows,[auth.token]);
+  const loadBadStockSources=useCallback(async()=>(await api('/api/bad-stock/sources',{token:auth.token})).rows,[auth.token]);
   const importFitMeals=useCallback(async()=>{const result=await fitMeals('import');await load();return result.counts;},[fitMeals,load]);
   useEffect(()=>{load()},[load]);
   async function submit(path,body){try{await api(path,{token:auth.token,method:path.endsWith('/location')||path.endsWith('/details')?'PATCH':'POST',body:JSON.stringify(body)})}catch(err){if(err.code==='DUPLICATE_DEDUCTION'){setDialog(null);setToast(err.message);setTimeout(()=>setToast(''),5000);return}throw err}setDialog(null);await load();setToast('Inventory updated');setTimeout(()=>setToast(''),3000)}
   return <><Workspace auth={auth} items={items} stockAlerts={stockAlerts} page={page} setPage={setPage} onLogout={onLogout} onInvite={()=>setDialog({type:'invite'})} search={search} setSearch={setSearch}>
     {page==='overview'?<Overview auth={auth} items={items} stockAlerts={stockAlerts} loading={loading} onAdd={()=>setDialog({type:'add'})} onInventory={()=>setPage('inventory')} onAlerts={()=>setPage('alerts')}/>:
      page==='inventory'?<InventoryView auth={auth} items={items} loading={loading} search={search} setSearch={setSearch} onEdit={item=>setDialog({type:'edit',item})} onManage={(item,mode)=>setDialog({type:'manage',item,mode})} onAdd={()=>setDialog({type:'add'})} onReceive={item=>setDialog({type:'receive',item})} onWithdraw={item=>setDialog({type:'withdraw',item})}/>:
-     page==='supply'?<DailySupply token={auth.token} canAdd={supervisor} canExport={supervisor||admin} onPosted={load} resupplyId={resupplyId} clearResupply={()=>setResupplyId(null)}/>:
+     page==='supply'?<DailySupply token={auth.token} canAdd={supervisor||(admin&&!!resupplyId)} canExport={supervisor||admin} onPosted={load} resupplyId={resupplyId} clearResupply={()=>setResupplyId(null)}/>:
      page==='purchase'?<DailySupply token={auth.token} kind="purchase" canAdd={supervisor} canExport={supervisor||admin} onPosted={load}/>:
      page==='ingredients'?<ManagedIngredients loadIngredients={loadIngredients} manage={manage} onImport={importFitMeals}/>:
      page==='kitchenSupplies'?<ManagedSupplies loadSupplies={loadSupplies} manage={manage}/>:
-     page==='badStock'?<BadStockRegister loadIngredients={loadIngredients} manage={manage} loadBadStock={loadBadStock} onResupply={id=>{setResupplyId(id);setPage('supply');}}/>:
+     page==='badStock'?<BadStockRegister loadSources={loadBadStockSources} manage={manage} loadBadStock={loadBadStock} onResupply={id=>{setResupplyId(id);setPage('supply');}}/>:
+     page==='adminReports'?<AdminReports token={auth.token}/>:
      page==='deduct'?<SupervisorDeduction token={auth.token} onDone={load}/>:
      page==='activity'?<DailyActivity token={auth.token} role={auth.user.role} items={items} onChanged={load}/>:
      page==='alerts'?<StockAlerts token={auth.token} onManage={supervisor?(item,refresh)=>setDialog({type:'manage',item,refresh}):null}/>:
