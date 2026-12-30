@@ -9,6 +9,7 @@ test('production accepts 30 unique lines and rejects duplicates and 31 lines',()
   assert.equal(validateProduction({...input,lines:Array.from({length:30},(_,i)=>line(i))}),'');
   assert.throws(()=>validateProduction({...input,lines:Array.from({length:31},(_,i)=>line(i))}));
   assert.throws(()=>validateProduction({...input,lines:[line(1),line(1)]}));
+  assert.throws(()=>validateProduction({...input,lines:[{...line(1),notes:'x'.repeat(1001)}]}));
   assert.throws(()=>validateProduction({...input,chefId:''}));
 });
 test('measurement conversion preserves stock units',()=>{
