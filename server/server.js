@@ -14,7 +14,8 @@ import { listIngredients, listKitchenSupplies, listKitchenIngredients, importFit
 import { readKitchenDays, updateKitchenDay, recordReceivedUsage, splitKitchenStock } from "./kitchen-ledger.js";
 import { addIngredient, archiveIngredient, deductIngredient, recordBadStock, processBadStock, listBadStock, adjustKitchenSupply, setIngredientDailyUsage, restockIngredient } from "./ingredient-management.js";
 import { addMeal, recordMealProduction } from "./meal-production.js";
-import { listReconciledStock, stockLevel } from './stock-reconciliation.js';
+import { listReconciledStock, stockLevel, saveIngredientAlias, ingredientMatchReview } from './stock-reconciliation.js';
+import { configureBadStock, badStockHistory } from './bad-stock-resupply.js';
 
 import pool from "./config/db.js";
 
@@ -199,6 +200,10 @@ app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (r
             if (action==="ingredientRestock") return res.json(await restockIngredient(pool,req.user.teamId,req.user.sub,req.body.id,req.body.values||{}));
             if (action==="badStockList") return res.json({rows:await listBadStock(pool,req.user.teamId)});
             if (action==="badStockAdd") return res.status(201).json(await recordBadStock(pool,req.user.teamId,req.user.sub,req.body.values||{}));
+            if (action==="badStockConfigure") return res.json(await configureBadStock(pool,req.user.teamId,req.body.id,req.body.values||{}));
+            if (action==="badStockHistory") return res.json({rows:await badStockHistory(pool,req.user.teamId,req.body.id)});
+            if (action==="ingredientAlias") return res.json(await saveIngredientAlias(pool,req.user.teamId,req.user.sub,req.body.values?.alias,req.body.values?.canonical));
+            if (action==="ingredientMatchReview") return res.json({pairs:await ingredientMatchReview(pool,req.user.teamId)});
             if (action==="supplyAdjust") return res.json(await adjustKitchenSupply(pool,req.user.teamId,req.user.sub,req.body.id,req.body.values||{}));
             return res.status(400).json({message:"Unknown register action."});
         } catch (error) { return res.status(409).json({message:error.message||"Could not update the FitMeals registers."}); }

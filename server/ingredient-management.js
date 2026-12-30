@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { resupplySummary } from './bad-stock-resupply.js';
 
 export const stockUnits=['kg','g','litres','ml','pieces','pack','crate','carton','bag','bottle','box','tray','set','pair'];
 const clean=value=>typeof value==='string'?value.trim():'';
@@ -163,6 +164,10 @@ export async function setIngredientDailyUsage(pool,team,actor,id,input={}) {
 }
 export async function recordBadStock(pool,team,actor,input={}) {
   const measure=stockMeasure(input.quantity,input.unit), reason=clean(input.reason);
+  const required=input.resupplyRequired===true, returned=input.returnedQuantity==null||input.returnedQuantity===''?null:Number(input.returnedQuantity);
+  const supplier=clean(input.supplierReference);
+  if(returned!=null&&(!required||!Number.isFinite(returned)||returned<=0||returned>measure.quantity||Math.abs(returned*1000-Math.round(returned*1000))>0.0001)||supplier.length>250)
+    throw new Error('Check the returned quantity and supplier reference.');
   if(!input.requestId||reason.length>1000)throw new Error('Enter a valid reference and a reason of up to 1,000 characters.');
   return transaction(pool,async db=>{
     await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[team+':spoilage:'+input.requestId]);
@@ -179,8 +184,9 @@ export async function recordBadStock(pool,team,actor,input={}) {
       if(match)throw new Error('Select this item as an ingredient so the chef can process its deduction.');
     }
     if(!name||name.length>150)throw new Error('Enter an item name of up to 150 characters.');
-    return (await db.query(`INSERT INTO bad_stock_records(team_id,ingredient_id,item_name,quantity,unit,reason,status,recorded_by,request_id)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,[team,id,name,measure.quantity,measure.unit,reason||null,status,actor,input.requestId])).rows[0];
+    return (await db.query(`INSERT INTO bad_stock_records(team_id,ingredient_id,item_name,quantity,unit,reason,status,recorded_by,request_id,
+      resupply_required,returned_quantity,supplier_reference) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+      [team,id,name,measure.quantity,measure.unit,reason||null,status,actor,input.requestId,required,returned,supplier||null])).rows[0];
   });
 }
 export async function processBadStock(pool,team,actor,id) {
@@ -196,10 +202,11 @@ export async function processBadStock(pool,team,actor,id) {
   });
 }
 export async function listBadStock(pool,team,pending=false) {
-  const {rows}=await pool.query(`SELECT b.*,u.full_name AS recorded_by_name FROM bad_stock_records b
+  const {rows}=await pool.query(`SELECT b.*,u.full_name AS recorded_by_name,COALESCE(r.total,0) AS replacement_total FROM bad_stock_records b
+    LEFT JOIN LATERAL (SELECT SUM(quantity) AS total FROM bad_stock_resupplies WHERE bad_stock_id=b.id AND reversed_at IS NULL) r ON TRUE
     JOIN users u ON u.id=b.recorded_by WHERE b.team_id=$1 AND ($2::boolean=FALSE OR b.status='pending')
-    ORDER BY b.recorded_at DESC LIMIT 500`,[team,pending]);
-  return rows;
+    ORDER BY b.recorded_at DESC`,[team,pending]);
+  return rows.map(r=>({...r,...resupplySummary(r,r.replacement_total)}));
 }
 export async function adjustKitchenSupply(pool,team,actor,id,{quantity,unit,reason,archive=false}) {
   const note=clean(reason);

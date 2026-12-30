@@ -44,18 +44,44 @@ export async function listReconciledStock(pool,teamId=null,{materialize=true}={}
       ORDER BY d.usage_date DESC LIMIT 1) d ON TRUE
     WHERE b.received_date<=$2::date AND ($1::uuid IS NULL OR b.team_id=$1)
   `,[teamId,date]);
-  return reconcileStock(rows);
+  const aliases=(await pool.query('SELECT team_id,alias,canonical_name FROM ingredient_aliases WHERE ($1::uuid IS NULL OR team_id=$1)',[teamId])).rows;
+  return reconcileStock(rows,aliases);
 }
-const preparations=new Set(['fresh','frozen','marinated','portioned','grilled','cooked','raw','peeled','cleaned','boiled','diced','sliced']);
+const preparations=new Set(['fresh','frozen','dried','marinated','portioned','chopped','grilled','smoked','cooked','raw','peeled','cleaned','boiled','diced','sliced']);
+const cuts=new Set(['offcut','offcuts']);
 const plurals={prawns:'prawn',laps:'lap',chickens:'chicken',tomatoes:'tomato',potatoes:'potato',onions:'onion',
   eggs:'egg',carrots:'carrot',bananas:'banana',lemons:'lemon',limes:'lime',peppers:'pepper',mushrooms:'mushroom'};
 export function canonicalName(value){
   const words=String(value||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(/\s+/).filter(Boolean);
   while(words.length>1&&preparations.has(words[0]))words.shift();
+  while(words.length>1&&cuts.has(words.at(-1)))words.pop();
   const last=words.length-1;
   if(last>=0){const w=words[last];words[last]=plurals[w]||
     (w.length>4&&w.endsWith('s')&&!/(ss|us|is)$/.test(w)?w.slice(0,-1):w);}
   return words.join(' ');
+}
+export async function saveIngredientAlias(pool,team,actor,alias,target){
+  const from=canonicalName(alias),to=canonicalName(target);
+  if(!from||!to||from===to||String(alias).length>150||String(target).length>150)throw new Error('Enter two distinct ingredient names.');
+  const names=(await pool.query(`SELECT item_name AS name FROM inventory_items WHERE team_id=$1 AND archived_at IS NULL
+    UNION SELECT name FROM ingredient_catalog WHERE team_id=$1 AND archived_at IS NULL`,[team])).rows.map(r=>canonicalName(r.name));
+  if(!names.includes(to))throw new Error('The canonical ingredient must exist in this workspace.');
+  await pool.query(`INSERT INTO ingredient_aliases(team_id,alias,canonical_name,confirmed_by) VALUES($1,$2,$3,$4)
+    ON CONFLICT(team_id,alias) DO UPDATE SET canonical_name=EXCLUDED.canonical_name,confirmed_by=EXCLUDED.confirmed_by,created_at=NOW()`,[team,from,to,actor]);
+  return {ok:true};
+}
+export async function ingredientMatchReview(pool,team){
+  const rows=(await pool.query(`SELECT item_name AS name FROM inventory_items WHERE team_id=$1 AND archived_at IS NULL
+    UNION SELECT name FROM ingredient_catalog WHERE team_id=$1 AND archived_at IS NULL`,[team])).rows;
+  const names=[...new Set(rows.map(r=>r.name))],pairs=[];
+  const generic=new Set(['chicken','beef','fish','oil','meat','turkey','stock','sauce']);
+  for(let i=0;i<names.length;i++)for(let j=i+1;j<names.length;j++){
+    const a=canonicalName(names[i]),b=canonicalName(names[j]);
+    if(a===b)continue;
+    if(a.split(' ').some(w=>w.length>3&&!generic.has(w)&&b.split(' ').includes(w)))pairs.push([names[i],names[j]]);
+    if(pairs.length>=50)return pairs;
+  }
+  return pairs;
 }
 export function stockLevel(quantity,threshold){
   if(quantity==null||quantity===''||!Number.isFinite(Number(quantity)))return 'ok';
@@ -64,14 +90,16 @@ export function stockLevel(quantity,threshold){
 }
 // Each input represents one physical balance. sourceId links a kitchen batch
 // to its original inventory record. A name is only a fallback for whole names.
-export function reconcileStock(records){
+export function reconcileStock(records,aliases=[]){
+  const mapping=new Map(aliases.map(a=>[`${a.team_id}:${canonicalName(a.alias)}`,canonicalName(a.canonical_name)]));
+  const canonical=(team,name)=>mapping.get(`${team}:${canonicalName(name)}`)||canonicalName(name);
   const inventory=new Map();
-  for(const r of records)if(r.location==='inventory')inventory.set(`${r.team_id}:${r.sourceId}`,canonicalName(r.name));
+  for(const r of records)if(r.location==='inventory')inventory.set(`${r.team_id}:${r.sourceId}`,canonical(r.team_id,r.name));
   const groups=new Map();
   for(const r of records){
     if(r.quantity==null||r.quantity===''||!Number.isFinite(Number(r.quantity))||!r.unit)continue;
     const [unit,factor]=measurement(r.unit);
-    const name=(r.location==='kitchen'&&(inventory.get(`${r.team_id}:${r.sourceId}`)||canonicalName(r.sourceName)))||canonicalName(r.name);
+    const name=(r.location==='kitchen'&&(inventory.get(`${r.team_id}:${r.sourceId}`)||canonical(r.team_id,r.sourceName)))||canonical(r.team_id,r.name);
     if(!name||!unit)continue;
     const key=JSON.stringify([r.team_id,name,unit]);
     let g=groups.get(key);

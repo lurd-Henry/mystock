@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { postDailyStock, parsePurchasePrice, PostingError, registers } from './daily-stock-posting.js';
 
-export const supplyUnits = ['pieces','pack','crate','carton','bag','bottle','basket','box','tray','other'];
+export const supplyUnits = ['pieces','pack','crate','carton','bag','bottle','basket','box','tray','other','set','pair'];
 
 export function validSupplyDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
@@ -14,14 +14,17 @@ export function parseSupply(input = {}) {
   const name = typeof input.itemName === 'string' ? input.itemName.trim() : '';
   const count = input.count == null || input.count === '' ? null : Number(input.count);
   const weight = input.weightKg == null || input.weightKg === '' ? null : Number(input.weightKg);
+  const volume = input.volumeLitres == null || input.volumeLitres === '' ? null : Number(input.volumeLitres);
   const unit = count == null ? null : input.countUnit;
   if (!name || name.length > 150) return { error:'Enter an item name of up to 150 characters.' };
   if (count != null && (!Number.isInteger(count) || count < 1 || count > 2147483647 || !supplyUnits.includes(unit)))
     return { error:'Enter a positive whole count and select its unit.' };
   if (weight != null && (!Number.isFinite(weight) || weight <= 0 || weight > 999999999.999 || Math.abs(weight*1000-Math.round(weight*1000)) > 0.0001))
     return { error:'Enter a positive weight in kg with up to three decimal places.' };
-  if (count == null && weight == null) return { error:'Enter a count, weight, or both.' };
-  return { name, count, unit, weight };
+  if(volume!=null&&(!Number.isFinite(volume)||volume<=0||volume>999999999.999||Math.abs(volume*1000-Math.round(volume*1000))>0.0001))return {error:'Enter a positive volume in litres with up to three decimal places.'};
+  if(volume!=null&&(weight!=null||count!=null))return {error:'Enter volume separately from weight or count.'};
+  if (count == null && weight == null && volume==null) return { error:'Enter a count, weight, or volume.' };
+  return { name, count, unit, weight, ...(volume!=null?{volume}:{}) };
 }
 
 export function createDailyRegisterRouter({pool, authenticate},kind) {
@@ -44,7 +47,9 @@ export function createDailyRegisterRouter({pool, authenticate},kind) {
     try {
       const {rows} = await pool.query(`SELECT s.*,s.${reg.time} AS supplied_at,
         to_char(s.${reg.date},'YYYY-MM-DD') AS entry_date,u.full_name AS recorded_by_name
+        ${kind==='supply'?`,r.bad_stock_id,r.reversed_at`:''}
         FROM ${reg.table} s JOIN users u ON u.id=s.recorded_by
+        ${kind==='supply'?'LEFT JOIN bad_stock_resupplies r ON r.daily_supply_id=s.id':''}
         WHERE s.team_id=$1 AND s.${reg.date}=$2::date ORDER BY s.${reg.time} DESC,s.id`,[req.user.teamId,date]);
       res.json({entries:rows});
     } catch { res.status(500).json({message:'Could not load daily supplies.'}); }
@@ -56,6 +61,7 @@ export async function saveDailyRegister(pool,kind,req,res) {
     if(!Object.hasOwn(registers,kind))return res.status(400).json({message:'Unknown daily register.'});
     const value = parseSupply(req.body || {});
     if (value.error) return res.status(400).json({message:value.error});
+    if(kind==='purchase'&&value.volume)return res.status(400).json({message:'Record volume through Daily Supply.'});
     if ((value.count||0)>=1e9) return res.status(400).json({message:'Count exceeds the supported inventory quantity.'});
     const body=req.body || {}, requestId=body.requestId || randomUUID();
     if (typeof requestId!=='string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId))
@@ -66,7 +72,10 @@ export async function saveDailyRegister(pool,kind,req,res) {
     const pricing=kind==='purchase'?parsePurchasePrice(body,value):null;
     if(pricing?.error)return res.status(400).json({message:pricing.error});
     try {
-      const entry=await postDailyStock(pool,req.user,kind,value,requestId,{category,storageLocation},pricing);
+      const resupplyId=kind==='supply'?body.badStockId||null:null;
+      if(resupplyId&&(typeof resupplyId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(resupplyId)))
+        return res.status(400).json({message:'Choose a valid bad-stock record.'});
+      const entry=await postDailyStock(pool,req.user,kind,value,requestId,{category,storageLocation,resupplyId},pricing);
       res.status(201).json({entry});
     } catch (error) {
       if(error instanceof PostingError)return res.status(error.status).json({message:error.message});

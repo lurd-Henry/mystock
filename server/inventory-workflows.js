@@ -242,6 +242,8 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
         balance_before,balance_after,count_balance_before,count_balance_after,notes,weight_unit_snapshot,count_unit_snapshot,reverses_transaction_id)
         VALUES($1,$2,'adjustment',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
         [item.id,req.user.sub,qty,count,before,after,cb,ca,reason,item.unit,item.count_unit,tx.id])).rows[0];
+      await client.query(`UPDATE bad_stock_resupplies r SET reversed_at=NOW(),reversed_by=$2,reversal_reason=$3,reversal_transaction_id=$4
+        FROM daily_supplies s WHERE r.daily_supply_id=s.id AND s.transaction_id=$1 AND r.reversed_at IS NULL`,[tx.id,req.user.sub,reason,result.id]);
       await client.query("COMMIT");res.status(201).json({transactionId:result.id,quantity:after,countQuantity:ca});
     } catch {await client.query("ROLLBACK");res.status(500).json({message:"Could not reverse the transaction."});}
     finally {client.release();}
