@@ -5,6 +5,7 @@ import MealProduction from './MealProduction.jsx';
 import IngredientUsageEditor from './IngredientUsageEditor.jsx';
 import { downloadCsv, downloadPdf } from './report-downloads.js';
 import { downloadXlsx } from './xlsx-download.js';
+import { productionNotes } from './kitchen-production-notes.js';
 import './kitchen-portal.css';
 
 const zone='Africa/Lagos';
@@ -32,17 +33,31 @@ const measured=unit=>['kg','g','litres','ml'].includes(unit);
 const todayProductions=production=>(production?.history||[]).filter(h=>lagosDate(new Date(h.produced_at))===lagosDate(new Date()));
 const productionLabel=record=>`${record.meal_name||record.recipe_snapshot?.meal||record.recipe_snapshot?.food_name||'Meal'} · ${new Date(record.produced_at).toLocaleTimeString('en-GB',{timeZone:zone,hour:'2-digit',minute:'2-digit'})} · ${record.chef_name||'Chef'} · ${record.servings} servings`;
 function UsageDownloads({days,ingredients,production,start,end}) {
-  const headings=['Date','Item','Unit','Portion','Used','Remaining'];
+  const headings=['Date','Item','Unit','Portion','Used','Remaining','Notes'];
+  const ingredientNotes=new Map(), receivedNotes=new Map();
+  for(const h of production?.history||[]){
+    const date=lagosDate(new Date(h.produced_at));
+    for(const l of h.consumption_snapshot||[]){
+      const note=productionNotes(h,l);
+      if(!note)continue;
+      const map=l.kind==='ingredient'?ingredientNotes:l.dayId?receivedNotes:null;
+      if(!map)continue;
+      const key=l.kind==='ingredient'?date+':'+l.id+':'+l.unit:l.dayId;
+      const entries=map.get(key)||new Set();entries.add(note);map.set(key,entries);
+    }
+  }
   const rows=[
-    ...ingredients.map(r=>[r.usage_date,r.item_name,r.unit,Number(r.portion),Number(r.used),Number(r.remaining)]),
+    ...ingredients.map(r=>[r.usage_date,r.item_name,r.unit,Number(r.portion),Number(r.used),Number(r.remaining),
+      [...(ingredientNotes.get(r.usage_date+':'+r.ingredient_id+':'+r.unit)||[])].join('\n')]),
     ...days.map(r=>[r.usage_date,r.item_name,Number(r.weight)>0?r.weight_unit:r.count_unit,
-      Number(r.opening_portions)+Number(r.prepared_portions),Number(r.used_portions),balance(r)]),
+      Number(r.opening_portions)+Number(r.prepared_portions),Number(r.used_portions),balance(r),
+      [...(receivedNotes.get(r.id)||[])].join('\n')]),
     ...(production?.history||[]).flatMap(h=>{
       const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(h.produced_at));
       const p=t=>parts.find(x=>x.type===t).value;
       const date=p('year')+'-'+p('month')+'-'+p('day');
       return date<start||date>end?[]:(h.consumption_snapshot||[]).filter(l=>l.kind==='inventory')
-        .map(l=>[date,l.name,l.unit,Number(l.quantity)+Number(l.remaining),l.quantity,l.remaining]);
+        .map(l=>[date,l.name,l.unit,Number(l.quantity)+Number(l.remaining),l.quantity,l.remaining,productionNotes(h,l)]);
     })
   ];
   const name='kitchen-usage-'+start+(end!==start?'-to-'+end:'');

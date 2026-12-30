@@ -18,7 +18,7 @@ export function reportPdf({title,restaurant,period,headings,rows,summary=[],tabl
   const generated=new Date().toLocaleString('en-GB',{timeZone:'Africa/Lagos'})+' WAT';
   const lines=[headings.join(' | '),...(rows.length?rows.map(row=>row.join(' | ')):['No records for this period.']),
     ...(summary.length?['','Summary',...summary.map(row=>row.join(': '))]:[])].flatMap(line=>{
-    const s=ascii(line);return s.match(/.{1,95}/g)||[''];
+    return String(line).split(/\r?\n/).flatMap(part=>ascii(part).match(/.{1,95}/g)||['']);
   });
   const pages=[];
   for(let i=0;i<lines.length;i+=43)pages.push(lines.slice(i,i+43));

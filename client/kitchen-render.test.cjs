@@ -8,7 +8,7 @@ const {renderToStaticMarkup}=require('react-dom/server');
 
 function loadComponent(file) {
   const result=buildSync({entryPoints:[resolve(__dirname,file)],bundle:true,write:false,platform:'node',
-    format:'cjs',packages:'external',jsx:'automatic',loader:{'.css':'empty'}});
+    format:'cjs',packages:'external',jsx:'automatic',define:{'import.meta.env':'{}'},loader:{'.css':'empty'}});
   const compiled=new Module(resolve(__dirname,'render-check.cjs'),module);
   compiled.filename=resolve(__dirname,'render-check.cjs');
   compiled.paths=module.paths;
