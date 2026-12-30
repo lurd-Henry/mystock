@@ -111,6 +111,7 @@ function Dashboard({auth,onLogout}){
   const [items,setItems]=useState([]),[loading,setLoading]=useState(true),[dialog,setDialog]=useState(null),[toast,setToast]=useState(''),[error,setError]=useState(''),[page,setPage]=useState('overview'),[search,setSearch]=useState('');
   const supervisor=auth.user.role==='inventory_supervisor',admin=auth.user.role==='admin';
   const [stockAlerts,setStockAlerts]=useState([]);
+  const [resupplyId,setResupplyId]=useState(null);
   const load=useCallback(async()=>{try{
     setItems((await api('/api/inventory',{token:auth.token})).items);
     if(supervisor||admin)setStockAlerts((await api('/api/inventory/alerts',{token:auth.token})).current);
@@ -127,11 +128,11 @@ function Dashboard({auth,onLogout}){
   return <><Workspace auth={auth} items={items} stockAlerts={stockAlerts} page={page} setPage={setPage} onLogout={onLogout} onInvite={()=>setDialog({type:'invite'})} search={search} setSearch={setSearch}>
     {page==='overview'?<Overview auth={auth} items={items} stockAlerts={stockAlerts} loading={loading} onAdd={()=>setDialog({type:'add'})} onInventory={()=>setPage('inventory')} onAlerts={()=>setPage('alerts')}/>:
      page==='inventory'?<InventoryView auth={auth} items={items} loading={loading} search={search} setSearch={setSearch} onEdit={item=>setDialog({type:'edit',item})} onManage={(item,mode)=>setDialog({type:'manage',item,mode})} onAdd={()=>setDialog({type:'add'})} onReceive={item=>setDialog({type:'receive',item})} onWithdraw={item=>setDialog({type:'withdraw',item})}/>:
-     page==='supply'?<DailySupply token={auth.token} canAdd={supervisor} onPosted={load}/>:
+     page==='supply'?<DailySupply token={auth.token} canAdd={supervisor} onPosted={load} resupplyId={resupplyId} clearResupply={()=>setResupplyId(null)}/>:
      page==='purchase'?<DailySupply token={auth.token} kind="purchase" canAdd={supervisor} onPosted={load}/>:
      page==='ingredients'?<ManagedIngredients loadIngredients={loadIngredients} manage={manage} onImport={importFitMeals}/>:
      page==='kitchenSupplies'?<ManagedSupplies loadSupplies={loadSupplies} manage={manage}/>:
-     page==='badStock'?<BadStockRegister loadIngredients={loadIngredients} manage={manage} loadBadStock={loadBadStock}/>:
+     page==='badStock'?<BadStockRegister loadIngredients={loadIngredients} manage={manage} loadBadStock={loadBadStock} onResupply={id=>{setResupplyId(id);setPage('supply');}}/>:
      page==='deduct'?<SupervisorDeduction token={auth.token} onDone={async()=>{await load();setPage('activity');}}/>:
      page==='activity'?<DailyActivity token={auth.token} role={auth.user.role} items={items} onChanged={load}/>:
      page==='alerts'?<StockAlerts token={auth.token} onManage={supervisor?(item,refresh)=>setDialog({type:'manage',item,refresh}):null}/>:
