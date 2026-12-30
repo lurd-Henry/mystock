@@ -30,7 +30,7 @@ test('purchase prices require a quantity in the chosen unit',()=>{
 
 test('purchase posts one receipt and updates the matching balance',async()=>{
   const pool=mockPool();
-  const result=await postDailyStock(pool,user,'purchase',value,'request',{}, {price:250,basis:'weight'});
+  const result=await postDailyStock(pool,user,'purchase',value,'request',{destination:'main_inventory'}, {price:250,basis:'weight'});
   assert.equal(result.transaction_id,'tx');
   const update=pool.queries.find(q=>q.sql.includes('UPDATE inventory_items'));
   assert.equal(update.args[1],7);
@@ -70,6 +70,6 @@ test('retry returns the existing posting and incompatible units roll back',async
   assert.equal((await postDailyStock(retry,user,'purchase',value,'request',{}, {price:250,basis:'weight'})).id,'existing');
   assert.ok(!retry.queries.some(q=>q.sql.includes('UPDATE inventory_items')));
   const mismatch=mockPool({unit:'litre'});
-  await assert.rejects(postDailyStock(mismatch,user,'purchase',value,'request',{}, {price:250,basis:'weight'}),PostingError);
+  await assert.rejects(postDailyStock(mismatch,user,'purchase',value,'request',{destination:'main_inventory'}, {price:250,basis:'weight'}),PostingError);
   assert.ok(mismatch.queries.some(q=>q.sql==='ROLLBACK'));
 });

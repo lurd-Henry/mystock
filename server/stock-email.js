@@ -4,8 +4,8 @@ export { stockLevel } from './stock-reconciliation.js';
 export const listStockLevels=listReconciledStock;
 
 export function restockItems(items,team){
-  return items.filter(i=>i.team_id===team&&stockLevel(i.quantity,i.threshold)!=='ok')
-    .map(i=>({...i,urgency:i.quantity<=0?'Critical':i.quantity<=i.threshold/2?'High':'Medium'}))
+  return items.filter(i=>i.team_id===team&&(i.report?!!i.report.label:stockLevel(i.quantity,i.threshold)!=='ok'))
+    .map(i=>({...i,urgency:i.quantity<=0?'Critical':i.report?.main.status==='Out of Stock'||i.report?.kitchen.status==='Out of Stock'||i.quantity<=i.threshold/2?'High':'Medium'}))
     .sort((a,b)=>['Critical','High','Medium'].indexOf(a.urgency)-['Critical','High','Medium'].indexOf(b.urgency)||a.name.localeCompare(b.name));
 }
 
@@ -28,13 +28,13 @@ export async function queueStockEmails(pool,baseUrl,{loadStock=listReconciledSto
       const present=new Set();
       for(const item of items){
         present.add(item.item_key);
-        const level=stockLevel(item.quantity,item.threshold),old=previous.get(item.item_key)||'ok';
+        const level=item.report?(item.report.label?item.report.state:'ok'):stockLevel(item.quantity,item.threshold),old=previous.get(item.item_key)||'ok';
         if(level!==old){
           if(level!=='ok')changed=true;
           await db.query(`INSERT INTO stock_email_states(team_id,item_key,level) VALUES($1,$2,$3)
             ON CONFLICT(team_id,item_key) DO UPDATE SET level=EXCLUDED.level`,[team,item.item_key,level]);
           await db.query(`INSERT INTO stock_reconciliation_events(team_id,item_key,item_name,level)
-            VALUES($1,$2,$3,$4)`,[team,item.item_key,item.name,level==='ok'?'resolved':level]);
+            VALUES($1,$2,$3,$4)`,[team,item.item_key,item.name,level==='ok'?'resolved':stockLevel(item.quantity,item.threshold)==='out'?'out':'low']);
         }
       }
       for(const [key,level] of previous)if(key.startsWith('group:')&&!present.has(key)&&level!=='ok'){
@@ -46,7 +46,8 @@ export async function queueStockEmails(pool,baseUrl,{loadStock=listReconciledSto
         const recipients=(await db.query("SELECT email FROM users WHERE team_id=$1 AND role='inventory_supervisor' AND is_active=TRUE",[team])).rows;
         const subject=`MyStock stock report · ${alerts.length} item${alerts.length===1?'':'s'} need attention`;
         const body=['MyStock consolidated stock report',...alerts.map(i=>
-          `${i.quantity<=0?'OUT OF STOCK':'LOW STOCK'} · ${i.name} · ${i.quantity} ${i.unit} · Threshold ${i.threshold??'not set'} · ${i.locations.join(', ')||'No available stock'}`),
+          i.report?`${i.report.label} · ${i.name} · Main Inventory ${i.report.main.quantity} ${i.unit} (${i.report.main.status}) · Kitchen Storage ${i.report.kitchen.quantity} ${i.unit} (${i.report.kitchen.status}) · Total ${i.quantity} ${i.unit} (${i.report.total.status})`:
+          `${i.quantity<=0?'OUT OF STOCK':'LOW STOCK'} · ${i.name} · ${i.quantity} ${i.unit} · Threshold ${i.threshold??'not set'}`),
           `View inventory: ${baseUrl.replace(/\/$/,'')}/inventory`].join('\n');
         for(const recipient of recipients){
           await db.query(`INSERT INTO stock_email_outbox(id,team_id,recipient,subject,body,report_items,notification_kind)

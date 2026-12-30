@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { resupplySummary } from './bad-stock-resupply.js';
+import { measurement } from './stock-reconciliation.js';
 
 export const stockUnits=['kg','g','litres','ml','pieces','pack','crate','carton','bag','bottle','box','tray','set','pair'];
 const clean=value=>typeof value==='string'?value.trim():'';
@@ -22,8 +23,27 @@ async function ingredient(db,team,id) {
   return row;
 }
 async function movement(db,id,action,before,after,unit,actor,reason=null,usage=null) {
-  await db.query(`INSERT INTO ingredient_stock_movements(ingredient_id,action,previous_quantity,new_quantity,unit,actor_id,reason,usage_id,created_at)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp())`,[id,action,before,after,unit,actor,reason,usage]);
+  return (await db.query(`INSERT INTO ingredient_stock_movements(ingredient_id,action,previous_quantity,new_quantity,unit,actor_id,reason,usage_id,created_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()) RETURNING id`,[id,action,before,after,unit,actor,reason,usage])).rows[0];
+}
+// Uses the caller's transaction so the receipt and purchase commit together.
+export async function receivePurchasedIngredient(db,team,actor,{id,name,quantity,unit}) {
+  let row=id?await ingredient(db,team,id):null;
+  const established=!!row?.stock_unit;
+  const target=row?.stock_unit||unit;
+  const [from,ff]=measurement(unit),[to,tf]=measurement(target);
+  if(from!==to)throw new Error('Use the existing ingredient unit: '+target+'.');
+  const converted=Math.round(quantity*ff/tf*1000)/1000;
+  stockMeasure(converted,target);
+  if(!row){
+    row=(await db.query(`INSERT INTO ingredient_catalog(team_id,source_key,name,stock_quantity,stock_unit)
+      VALUES($1,$2,$3,0,$4) RETURNING *`,[team,'manual:'+randomUUID(),name,target])).rows[0];
+  }
+  const before=Number(row.stock_quantity||0),after=Math.round((before+converted)*1000)/1000;
+  if(after>=1e9)throw new Error('The resulting stock quantity is too large.');
+  await db.query('UPDATE ingredient_catalog SET stock_quantity=$2,stock_unit=$3 WHERE id=$1',[row.id,after,target]);
+  const move=await movement(db,row.id,established?'restock':'opening',before,after,target,actor,'Daily purchase');
+  return {id:row.id,movementId:move.id};
 }
 export async function addIngredient(pool,team,actor,{name,quantity,unit,ingredientId}) {
   const title=clean(name), measure=stockMeasure(quantity,unit,true);

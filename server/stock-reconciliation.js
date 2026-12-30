@@ -51,10 +51,10 @@ const preparations=new Set(['fresh','frozen','dried','marinated','portioned','ch
 const cuts=new Set(['offcut','offcuts']);
 const plurals={prawns:'prawn',laps:'lap',chickens:'chicken',tomatoes:'tomato',potatoes:'potato',onions:'onion',
   eggs:'egg',carrots:'carrot',bananas:'banana',lemons:'lemon',limes:'lime',peppers:'pepper',mushrooms:'mushroom'};
-export function canonicalName(value){
+export function canonicalName(value,{preservePreparation=false}={}){
   const words=String(value||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(/\s+/).filter(Boolean);
-  while(words.length>1&&preparations.has(words[0]))words.shift();
-  while(words.length>1&&cuts.has(words.at(-1)))words.pop();
+  while(!preservePreparation&&words.length>1&&preparations.has(words[0]))words.shift();
+  while(!preservePreparation&&words.length>1&&cuts.has(words.at(-1)))words.pop();
   const last=words.length-1;
   if(last>=0){const w=words[last];words[last]=plurals[w]||
     (w.length>4&&w.endsWith('s')&&!/(ss|us|is)$/.test(w)?w.slice(0,-1):w);}
@@ -88,6 +88,20 @@ export function stockLevel(quantity,threshold){
   if(Number(quantity)<=0)return 'out';
   return Number(threshold)>0&&Number(quantity)<=Number(threshold)?'low':'ok';
 }
+export function locationReport(group){
+  const status=(present,quantity,threshold)=>!present?'Not Present':quantity<=0?'Out of Stock':
+    stockLevel(quantity,threshold)==='low'?'Low Stock':'Available';
+  const main={quantity:group.inventoryQuantity,threshold:group.inventoryThreshold,present:group.inventoryPresent};
+  const kitchen={quantity:group.kitchenQuantity,threshold:group.kitchenThreshold??group.threshold,present:group.kitchenPresent};
+  const total={quantity:group.quantity,threshold:group.threshold,status:status(true,group.quantity,group.threshold)};
+  main.status=status(main.present,main.quantity,main.threshold);
+  kitchen.status=status(kitchen.present,kitchen.quantity,kitchen.threshold);
+  const short=s=>s==='Low Stock'||s==='Out of Stock';
+  let label=total.status==='Out of Stock'?'OUT OF STOCK ACROSS ORGANISATION':total.status==='Low Stock'?'LOW ACROSS ORGANISATION':
+    short(main.status)?'LOW IN INVENTORY':kitchen.status==='Out of Stock'?'OUT OF STOCK IN KITCHEN STORAGE':
+      short(kitchen.status)?'LOW IN KITCHEN STORAGE':'';
+  return {main,kitchen,total,label,state:[main.status,kitchen.status,total.status].join('|')};
+}
 // Each input represents one physical balance. sourceId links a kitchen batch
 // to its original inventory record. A name is only a fallback for whole names.
 export function reconcileStock(records,aliases=[]){
@@ -104,12 +118,15 @@ export function reconcileStock(records,aliases=[]){
     const key=JSON.stringify([r.team_id,name,unit]);
     let g=groups.get(key);
     if(!g){g={team_id:r.team_id,item_key:`group:${name}:${unit}`,name:r.name,unit,quantity:0,inventoryQuantity:0,kitchenQuantity:0,
-      threshold:null,thresholdPriority:-1,kitchenBaseline:0,category:r.category||'',inventoryIds:[],locations:[]};groups.set(key,g);}
+      threshold:null,thresholdPriority:-1,kitchenBaseline:0,inventoryPresent:false,kitchenPresent:false,
+      inventoryThreshold:null,kitchenThreshold:null,category:r.category||'',inventoryIds:[],locations:[]};groups.set(key,g);}
     const q=Number(r.quantity)*factor;
     if(q<0)continue;
     g.quantity+=q;
-    if(r.location==='inventory'){g.inventoryQuantity+=q;if(!g.inventoryIds.includes(r.sourceId))g.inventoryIds.push(r.sourceId);g.name=r.name;}
-    else g.kitchenQuantity+=q;
+    if(r.location==='inventory'){g.inventoryPresent=true;g.inventoryQuantity+=q;if(!g.inventoryIds.includes(r.sourceId))g.inventoryIds.push(r.sourceId);g.name=r.name;
+      if(Number(r.threshold)>0)g.inventoryThreshold=Math.max(g.inventoryThreshold||0,Number(r.threshold)*factor);}
+    else {g.kitchenPresent=true;g.kitchenQuantity+=q;
+      if(r.location!=='kitchen'&&Number(r.threshold)>0)g.kitchenThreshold=Math.max(g.kitchenThreshold||0,Number(r.threshold)*factor);}
     if(r.location==='kitchen')g.kitchenBaseline+=Number(r.baseline||0)*factor;
     // Prefer the configured main inventory threshold, then the ingredient
     // catalogue threshold, then a kitchen baseline. Never sum thresholds.
@@ -124,9 +141,13 @@ export function reconcileStock(records,aliases=[]){
   const chosen=new Map();
   for(const g of groups.values()){
     if(g.threshold==null&&g.kitchenBaseline>0)g.threshold=g.kitchenBaseline/4;
+    if(g.inventoryThreshold==null&&g.inventoryPresent)g.inventoryThreshold=g.threshold;
+    if(g.kitchenThreshold==null&&g.kitchenBaseline>0)g.kitchenThreshold=g.kitchenBaseline/4;
+    if(g.kitchenThreshold==null&&g.kitchenPresent)g.kitchenThreshold=g.threshold;
     for(const field of ['quantity','inventoryQuantity','kitchenQuantity'])g[field]=Math.round(g[field]*1e6)/1e6;
     g.locations=[...(g.inventoryQuantity>0?['Main Inventory']:[]),...(g.kitchenQuantity>0?['Kitchen Storage']:[])];
     g.level=stockLevel(g.quantity,g.threshold);
+    g.report=locationReport(g);
     // An item with incompatible measures is reported once, using the most
     // urgent measure. Its other measures remain available for review.
     const key=JSON.stringify([g.team_id,g.item_key.split(':').slice(1,-1).join(':')]);
@@ -135,7 +156,7 @@ export function reconcileStock(records,aliases=[]){
     const measures=[...prior.measures,g];
     const eligible=measures.filter(m=>m.quantity>0);
     const options=eligible.length?eligible:measures;
-    const best=[...options].sort((a,b)=>rank[b.level]-rank[a.level]||
+    const best=[...options].sort((a,b)=>Number(!!b.report.label)-Number(!!a.report.label)||rank[b.level]-rank[a.level]||
       (a.threshold&&b.threshold?a.quantity/a.threshold-b.quantity/b.threshold:0))[0];
     chosen.set(key,{...best,measures});
   }

@@ -54,8 +54,8 @@ function allow(...allowed) {
 
 app.use("/api/operations", createOperationsRouter({ pool, authenticate, allow }));
 app.use("/api/staff", createStaffPermissionsRouter({ pool, authenticate, allow }));
-app.use("/api/daily-supply", createDailySupplyRouter({ pool, authenticate }));
-app.use("/api/daily-purchase", createDailyPurchaseRouter({ pool, authenticate }));
+app.use("/api/daily-supply", createDailySupplyRouter({ pool, authenticate, allow }));
+app.use("/api/daily-purchase", createDailyPurchaseRouter({ pool, authenticate, allow }));
 
 function isUsageTracked(item) {
     const category = String(item.category || "").toLowerCase().replace(/[^a-z]/g, "");

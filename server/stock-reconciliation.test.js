@@ -9,11 +9,26 @@ const alerts=rows=>restockItems(reconcileStock(rows),'team');
 const prawn=(a,b)=>[record('Prawns',0,5),record('Marinated Prawns',a,null,'kitchen'),record('Portioned Prawns',b,null,'kitchen')];
 test('1: rice across locations',()=>{
   const rows=[record('Rice',2,5,'inventory','kg'),record('Rice',10,null,'kitchen','kg')];
-  assert.equal(reconcileStock(rows)[0].quantity,12);assert.equal(alerts(rows).length,0);
+  assert.equal(reconcileStock(rows)[0].quantity,12);assert.equal(alerts(rows)[0].report.label,'LOW IN INVENTORY');
 });
 test('2: prepared prawns aggregate',()=>{
   const group=reconcileStock(prawn(10,10))[0];assert.equal(group.quantity,20);
-  assert.deepEqual(group.locations,['Kitchen Storage']);assert.equal(alerts(prawn(10,10)).length,0);
+  assert.deepEqual(group.locations,['Kitchen Storage']);assert.equal(alerts(prawn(10,10))[0].report.total.status,'Available');
+});
+test('location and organisation statuses follow the five reporting scenarios',()=>{
+  for(const [main,kitchen,expected] of [
+    [0,10,['Out of Stock','Available','Available','LOW IN INVENTORY']],
+    [2,10,['Low Stock','Available','Available','LOW IN INVENTORY']],
+    [10,0,['Available','Out of Stock','Available','OUT OF STOCK IN KITCHEN STORAGE']],
+    [2,2,['Low Stock','Low Stock','Low Stock','LOW ACROSS ORGANISATION']],
+    [0,0,['Out of Stock','Out of Stock','Out of Stock','OUT OF STOCK ACROSS ORGANISATION']]
+  ]){
+    const result=alerts([record('Prawns',main,5),record('Marinated Prawns',kitchen,null,'kitchen')]);
+    assert.equal(result.length,1);
+    const r=result[0].report;
+    assert.deepEqual([r.main.status,r.kitchen.status,r.total.status,r.label],expected);
+    assert.equal(r.total.quantity,main+kitchen);
+  }
 });
 test('3: one low alert for combined balance',()=>{
   const result=alerts(prawn(3,1));assert.equal(result.length,1);assert.equal(result[0].quantity,4);

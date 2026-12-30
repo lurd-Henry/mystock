@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { postDailyStock, parsePurchasePrice, PostingError, registers } from './daily-stock-posting.js';
+import { dailyRegisterReport, reportRange } from './stock-reporting.js';
+import { destinations } from './purchase-matching.js';
 
 export const supplyUnits = ['pieces','pack','crate','carton','bag','bottle','basket','box','tray','other','set','pair'];
 
@@ -27,10 +29,21 @@ export function parseSupply(input = {}) {
   return { name, count, unit, weight, ...(volume!=null?{volume}:{}) };
 }
 
-export function createDailyRegisterRouter({pool, authenticate},kind) {
+export function createDailyRegisterRouter({pool, authenticate, allow},kind) {
   const reg=registers[kind];
   const router = Router();
   router.use(authenticate);
+  router.get('/report', allow('inventory_supervisor','admin'), async (req,res)=>{
+    const range=reportRange(req.query);
+    const limit=req.query.limit==null?null:Number(req.query.limit),offset=Number(req.query.offset||0);
+    if(!range||(limit!=null&&(!Number.isInteger(limit)||limit<1||limit>1000))||!Number.isSafeInteger(offset)||offset<0)
+      return res.status(400).json({message:'Choose a valid date range and page.'});
+    try {
+      const rows=await dailyRegisterReport(pool,req.user.teamId,kind,range,limit==null?null:limit+1,offset);
+      res.json({entries:limit==null?rows:rows.slice(0,limit),nextOffset:limit!=null&&rows.length>limit?offset+limit:null});
+    }
+    catch {res.status(500).json({message:'Could not load the report.'});}
+  });
   router.get('/calendar', async (req,res) => {
     const month = String(req.query.month || '');
     if (!validSupplyDate(month+'-01')) return res.status(400).json({message:'Choose a valid month.'});
@@ -71,11 +84,13 @@ export async function saveDailyRegister(pool,kind,req,res) {
     if(category.length>100||storageLocation.length>150)return res.status(400).json({message:'Category or storage location is too long.'});
     const pricing=kind==='purchase'?parsePurchasePrice(body,value):null;
     if(pricing?.error)return res.status(400).json({message:pricing.error});
+    if(kind==='purchase'&&!destinations.includes(body.destination))return res.status(400).json({message:'Choose a stock destination.'});
     try {
       const resupplyId=kind==='supply'?body.badStockId||null:null;
       if(resupplyId&&(typeof resupplyId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(resupplyId)))
         return res.status(400).json({message:'Choose a valid bad-stock record.'});
-      const entry=await postDailyStock(pool,req.user,kind,value,requestId,{category,storageLocation,resupplyId},pricing);
+      const entry=await postDailyStock(pool,req.user,kind,value,requestId,{category,storageLocation,resupplyId,
+        destination:body.destination,matchId:body.matchId,createNew:body.createNew===true},pricing);
       res.status(201).json({entry});
     } catch (error) {
       if(error instanceof PostingError)return res.status(error.status).json({message:error.message});

@@ -4,6 +4,8 @@ import { readKitchenDays } from "./kitchen-ledger.js";
 import { listKitchenIngredients } from "./fitmeals-registers.js";
 import { listBadStock, readIngredientDays } from "./ingredient-management.js";
 import { mealProductionData } from "./meal-production.js";
+import { deductionReport, reportRange } from './stock-reporting.js';
+import { destinations, purchaseMatches } from './purchase-matching.js';
 
 export const normalizeName = value => String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -88,6 +90,20 @@ const activityCTE = `WITH activity AS (
 
 export function createInventoryWorkflows({ pool, authenticate, allow }) {
   const router = Router();
+  router.get('/purchase-matches', authenticate, allow('inventory_supervisor'), async (req,res)=>{
+    const name=String(req.query.name||'').trim(),destination=req.query.destination;
+    if(!destinations.includes(destination)||!name||name.length>150)return res.status(400).json({message:'Choose a destination and enter an item name.'});
+    try {res.json(await purchaseMatches(pool,req.user.teamId,destination,name));}
+    catch {res.status(500).json({message:'Could not check existing items.'});}
+  });
+  router.get('/deductions/report', authenticate, allow('inventory_supervisor','admin'), async (req,res)=>{
+    const range=reportRange(req.query);
+    const limit=Number(req.query.limit||100),offset=Number(req.query.offset||0);
+    if(!range||!Number.isInteger(limit)||limit<1||limit>500||!Number.isSafeInteger(offset)||offset<0)
+      return res.status(400).json({message:'Choose a valid date range and page.'});
+    try {res.json(await deductionReport(pool,req.user.teamId,range,req.query.all==='1'?null:limit,offset));}
+    catch {res.status(500).json({message:'Could not load deduction history.'});}
+  });
   router.get("/search", authenticate, allow("inventory_supervisor"), async (req,res) => {
     const q = normalizeName(req.query.q).slice(0,150);
     if (q.length < 2) return res.json({items:[]});
@@ -114,12 +130,12 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
           WHERE team_id=$1 ORDER BY created_at DESC LIMIT 100`,[req.user.teamId])
       ]);
       const byId=new Map(inventory.rows.map(i=>[i.id,i]));
-      const current=levels.filter(i=>i.team_id===req.user.teamId&&stockLevel(i.quantity,i.threshold)!=='ok').map(i=>{
+      const current=levels.filter(i=>i.team_id===req.user.teamId&&(i.report?!!i.report.label:stockLevel(i.quantity,i.threshold)!=='ok')).map(i=>{
         const id=i.inventoryIds?.[0]||null;
         return {...(byId.get(id)||{}),id:id||i.item_key,alert_key:i.item_key,item_name:i.name,category:i.category,
           alert_quantity:i.quantity,alert_unit:i.unit,alert_threshold:i.threshold,
           locations:i.locations,unitDiscrepancy:i.unitDiscrepancy,
-          level:stockLevel(i.quantity,i.threshold)==='out'?'out':Number(i.quantity)<=Number(i.threshold)/2?'critical':'low'};
+          report:i.report,level:stockLevel(i.quantity,i.threshold)==='out'?'out':Number(i.quantity)<=Number(i.threshold)/2?'critical':'low'};
       }).sort((a,b)=>['out','critical','low'].indexOf(a.level)-['out','critical','low'].indexOf(b.level)||a.item_name.localeCompare(b.item_name));
       res.json({current,history:history.rows});
     } catch {res.status(500).json({message:"Could not load stock alerts."});}

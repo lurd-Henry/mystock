@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { inventoryEvent, lockInventoryName } from './inventory-workflows.js';
 import { lockResupply } from './bad-stock-resupply.js';
 import { measurement } from './stock-reconciliation.js';
+import { destinations, purchaseKey, purchaseMatches } from './purchase-matching.js';
+import { receivePurchasedIngredient } from './ingredient-management.js';
 
 export const registers = {
   supply:{table:'daily_supplies',date:'supply_date',time:'supplied_at',label:'Daily supply'},
@@ -31,6 +33,36 @@ export async function postDailyStock(pool,user,kind,value,requestId,details={},p
     const prior=(await db.query(`SELECT *,to_char(${reg.date},'YYYY-MM-DD') AS entry_date
       FROM ${reg.table} WHERE team_id=$1 AND request_id=$2`,[user.teamId,requestId])).rows[0];
     if(prior){await db.query('COMMIT');return prior;}
+    let purchaseMatch=null;
+    if(kind==='purchase'){
+      if(!destinations.includes(details.destination))throw new PostingError('Choose where this purchase should be added.',400);
+      await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+        [user.teamId+':purchase:'+details.destination+':'+purchaseKey(value.name)]);
+      const result=await purchaseMatches(db,user.teamId,details.destination,value.name);
+      if(details.matchId){
+        purchaseMatch=result.matches.find(r=>r.id===details.matchId);
+        if(!purchaseMatch)throw new PostingError('The selected match changed. Check the item name again.');
+      }else if(['exact','normalized'].includes(result.type))purchaseMatch=result.matches[0];
+      else if(result.type==='multiple'||(result.type==='suggested'&&!details.createNew))
+        throw new PostingError('Review the suggested existing items before saving.');
+      if(details.destination==='kitchen_ingredients'){
+        const target=purchaseMatch?.unit;
+        const candidates=[...(value.weight?[{quantity:value.weight,unit:'kg'}]:[]),
+          ...(value.count?[{quantity:value.count,unit:value.unit}]:[])];
+        const selected=target?candidates.find(c=>measurement(c.unit)[0]===measurement(target)[0]):
+          candidates.find(c=>pricing?.basis==='weight'?c.unit==='kg':c.unit!=='kg')||candidates[0];
+        if(!selected)throw new PostingError('The purchase does not match the ingredient’s stock unit.');
+        let receipt;
+        try{receipt=await receivePurchasedIngredient(db,user.teamId,user.sub,{id:purchaseMatch?.id,name:value.name,...selected});}
+        catch(e){throw new PostingError(e.message);}
+        const entry=(await db.query(`INSERT INTO daily_purchases(team_id,item_name,item_count,count_unit,weight_kg,
+          recorded_by,request_id,unit_price,price_basis,stock_destination,ingredient_id,ingredient_movement_id)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'kitchen_ingredients',$10,$11)
+          RETURNING *,to_char(purchase_date,'YYYY-MM-DD') AS entry_date`,
+          [user.teamId,value.name,value.count,value.unit,value.weight,user.sub,requestId,pricing.price,pricing.basis,receipt.id,receipt.movementId])).rows[0];
+        await db.query('COMMIT');return entry;
+      }
+    }
     let replacement=null;
     if(details.resupplyId){
       if(kind!=='supply')throw new PostingError('Only Daily Supply can record a replacement.');
@@ -38,7 +70,7 @@ export async function postDailyStock(pool,user,kind,value,requestId,details={},p
       catch(error){throw new PostingError(error.message);}
       value={...value,name:replacement.record.item_name};
     }
-    const match=await lockInventoryName(db,user.teamId,value.name);
+    const match=purchaseMatch||await lockInventoryName(db,user.teamId,value.name);
     let item=match?(await db.query('SELECT * FROM inventory_items WHERE id=$1 FOR UPDATE',[match.id])).rows[0]:null;
     const created=!item;
     if(!item){
@@ -60,8 +92,10 @@ export async function postDailyStock(pool,user,kind,value,requestId,details={},p
       if(from!==to)throw new PostingError('This item uses '+item.unit+' for its measured quantity.');
       weight=Math.round(weight*ff/tf*1000)/1000;
     }
-    if(count && countBefore>0 && item.count_unit.toLowerCase()!==value.unit.toLowerCase())
-      throw new PostingError('This item currently uses '+item.count_unit+' for count. Use that unit or update the item first.');
+    if(count && countBefore>0){
+      const [from,ff]=measurement(value.unit),[to,tf]=measurement(item.count_unit);
+      if(from!==to||ff!==tf)throw new PostingError('This item currently uses '+item.count_unit+' for count. Use that unit or update the item first.');
+    }
     const after=Math.round((before+weight)*1000)/1000, countAfter=countBefore+count;
     if(after>=1e9||countAfter>=1e9)throw new PostingError('The resulting stock exceeds the supported quantity.');
     const unit=weight?(item.unit||incomingUnit):item.unit;
@@ -81,13 +115,13 @@ export async function postDailyStock(pool,user,kind,value,requestId,details={},p
       balance_before,balance_after,count_balance_before,count_balance_after,notes,weight_unit_snapshot,count_unit_snapshot,request_id)
       VALUES($1,$2,'stock_received',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
       [item.id,user.sub,weight,count,before,after,countBefore,countAfter,reg.label,unit,countUnit,requestId])).rows[0];
-    const columns=kind==='purchase'?',unit_price,price_basis':',volume_litres';
+    const columns=kind==='purchase'?',unit_price,price_basis,stock_destination':',volume_litres';
     const args=[user.teamId,value.name,value.count,value.unit,value.weight,user.sub,item.id,tx.id];
     // The request ID is shared with the inventory transaction for traceability.
     args.push(requestId);
-    if(kind==='purchase')args.push(pricing.price,pricing.basis);else args.push(value.volume||null);
+    if(kind==='purchase')args.push(pricing.price,pricing.basis,'main_inventory');else args.push(value.volume||null);
     const entry=(await db.query(`INSERT INTO ${reg.table}(team_id,item_name,item_count,count_unit,weight_kg,recorded_by,inventory_item_id,transaction_id,request_id${columns})
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9${kind==='purchase'?', $10,$11':',$10'})
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9${kind==='purchase'?', $10,$11,$12':',$10'})
       RETURNING *,to_char(${reg.date},'YYYY-MM-DD') AS entry_date`,args)).rows[0];
     if(replacement)await db.query(`INSERT INTO bad_stock_resupplies(team_id,bad_stock_id,daily_supply_id,quantity,unit,recorded_by,confirmed_by)
       VALUES($1,$2,$3,$4,$5,$6,$6)`,[user.teamId,replacement.record.id,entry.id,replacement.quantity,replacement.record.unit,user.sub]);
