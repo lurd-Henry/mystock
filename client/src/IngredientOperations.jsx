@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
+import { downloadPdf } from './report-downloads.js';
+import { downloadXlsx } from './xlsx-download.js';
 import './fitmeals-registers.css';
 
 const units=['kg','g','litres','ml','pieces','pack','crate','carton','bag','bottle','box','tray','set','pair'];
@@ -121,6 +123,9 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock}) {
   const [error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
   const [ingredients,setIngredients]=useState([]),requestId=useRef('');
   const {rows,loading,error:loadError}=useRows(loadBadStock,revision);
+  const headings=['Item','Quantity','Unit','Reason','Status','Recorded (WAT)'];
+  const exportRows=()=>rows.map(r=>[r.item_name,Number(r.quantity),r.unit,r.reason||'',r.status,
+    new Date(r.recorded_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'})]);
   useEffect(()=>{let active=true;loadIngredients(today()).then(r=>{if(active)setIngredients(r);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[loadIngredients,revision]);
   const selected=ingredients.find(i=>i.id===id);
   function start(){setType('ingredient');setId('');setName('');setQuantity('');setUnit('kg');setReason('');setError('');setMessage('');requestId.current=crypto.randomUUID();setOpen(true);}
@@ -133,6 +138,8 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock}) {
   }
   return <section className="fm-register content"><div className="page-title"><div><div className="kicker">STOCK MONITORING</div><h1>Bad / Spoilt Stocks</h1>
     <p>Ingredient spoilage stays pending until the chef processes its deduction.</p></div><button className="primary" onClick={start}><Plus size={16}/> Record spoilage</button></div>
+    <div className="kp-date"><button disabled={loading||!rows.length} onClick={()=>downloadPdf('bad-stock',{title:'Bad / Spoilt Stocks',restaurant:'MyStock',period:'Recorded stock',headings,rows:exportRows()})}>Download PDF</button>
+      <button disabled={loading||!rows.length} onClick={()=>downloadXlsx('bad-stock',headings,exportRows())}>Download Excel</button></div>
     <Feedback error={loadError||(!open?error:'')} message={message}/>
     {loading&&!rows.length?<p>Loading records…</p>:<div className="fm-table-wrap"><table><thead><tr><th>Item</th><th>Quantity</th><th>Reason</th><th>Status</th><th>Recorded</th></tr></thead>
       <tbody>{rows.map(r=><tr key={r.id}><td><b>{r.item_name}</b></td><td>{amount(r.quantity)} {r.unit}</td><td>{r.reason||'—'}</td>
@@ -167,6 +174,9 @@ export function KitchenStock({ingredients,pending=[],recordUsage,processSpoilage
     catch(e){setMessage(e.message);}finally{setBusy(false);}
   }
   return <section className="fm-register"><h2>Kitchen ingredients</h2>
+    {hideDeduction&&<div className="fm-table-wrap"><table><thead><tr><th>Ingredient</th><th>Available</th></tr></thead>
+      <tbody>{ingredients.map(i=><tr key={i.id}><td><b>{i.name}</b></td><td>{amount(i.stock_quantity)} {i.stock_unit}</td></tr>)}</tbody></table>
+      {!ingredients.length&&<p>No matching ingredients.</p>}</div>}
     {!hideDeduction&&<p>Deduct available ingredients directly.</p>}
     <fieldset hidden={hideDeduction} disabled={hideDeduction}>
     <form className="fm-form" onSubmit={submit}><label>Ingredient<select required value={id} onChange={e=>{setId(e.target.value);request.current='';}}>

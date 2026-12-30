@@ -107,7 +107,8 @@ function IngredientWeek({rows}) {
     </details>)}</section>;
 }
 
-function UsageRow({row,editable,save,production,availableRows=[]}) {
+function UsageRow({row,editable,save,production,availableRows=[],split}) {
+  const [splitOpen,setSplitOpen]=useState(false),[splitName,setSplitName]=useState(''),[splitQty,setSplitQty]=useState('');
   const total=Number(row.opening_portions)+Number(row.prepared_portions);
   const savedBasis=row.portion_basis||(Number(row.weight)>0?'weight':'count');
   const [basis,setBasis]=useState(savedBasis);
@@ -152,6 +153,15 @@ function UsageRow({row,editable,save,production,availableRows=[]}) {
   return <article className="kp-row">
     <div className="kp-row-heading"><div><b>{row.item_name}</b><small>{quantities(row)}</small></div>
       {row.carried_forward&&<span className="kp-tag">Carried forward</span>}</div>
+    {editable&&Number(row.remaining)>0&&<div><button type="button" onClick={()=>setSplitOpen(!splitOpen)}>Split stock</button>
+      {splitOpen&&<form onSubmit={async e=>{e.preventDefault();setBusy(true);try{
+        await split({dayId:row.id,name:splitName,quantity:Number(splitQty),version:row.version});
+        setSplitOpen(false);setSplitName('');setSplitQty('');setStatus('Stock split saved.');
+      }catch(err){setStatus(err.message);}finally{setBusy(false);}}}>
+        <label>New item name<input required maxLength={150} value={splitName} onChange={e=>setSplitName(e.target.value)} placeholder="Grilled Chicken Laps"/></label>
+        <label>Quantity ({savedBasis==='weight'?row.weight_unit:row.count_unit})<input required type="number" min={savedBasis==='weight'?'0.001':'1'} step={savedBasis==='weight'?'0.001':'1'} max={Number(row.remaining)} value={splitQty} onChange={e=>setSplitQty(e.target.value)}/></label>
+        <button disabled={busy}>Save split</button><button type="button" onClick={()=>setSplitOpen(false)}>Cancel</button>
+      </form>}</div>}
     <details className="kp-details-button"><summary>Received</summary>
       <p>Received {quantities(row)} on {label(row.received_date)}</p>
       <p>Portions {total} · Used {row.used_portions} · Remaining {balance(row)}</p>
@@ -324,7 +334,7 @@ export default function KitchenPortal({readDays,saveDay,saveIngredientDay,ingred
       {mode==='weekly'&&!loading&&<IngredientWeek rows={visibleIngredientDays}/>}
       {mode==='ingredients'||mode==='production'?null:loading?<p>Loading usage…</p>:mode==='weekly'?<WeeklyTable days={visibleDays} start={start} end={end}/>:
         !visibleDays.length?((mode==='received'||!visibleIngredientDays.some(row=>selected!==today||Number(row.remaining)>0))&&<p className="kp-panel">{query?'No matching items.':'No kitchen usage recorded for this date.'}</p>):
-        visibleDays.map(row=><UsageRow key={row.id} row={row} editable={selected===today} save={saveReceived} production={production} availableRows={days}/>)}
+        visibleDays.map(row=><UsageRow key={row.id} row={row} editable={selected===today} save={saveReceived} production={production} availableRows={days} split={async values=>{await productionAction('splitStock',values);await refresh();}}/>)}
     </div>
     <nav className="kp-nav"><button className={mode==='daily'&&selected===today?'active':''} onClick={goToday}><CalendarDays size={20}/>Today</button>
       <button className={mode==='daily'&&selected!==today?'active':''} onClick={()=>setMode('daily')}><ClipboardList size={20}/>Daily</button>
