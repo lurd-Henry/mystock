@@ -68,7 +68,7 @@ export async function recordLocatedBadStock(pool,team,actor,input={}){
       await db.query('SELECT id FROM teams WHERE id=$1 FOR UPDATE',[team]);
       row=(await db.query(`SELECT d.*,b.item_name,b.weight_unit,b.count_unit FROM kitchen_usage_days d
         JOIN kitchen_usage_batches b ON b.id=d.batch_id JOIN inventory_items i ON i.id=b.item_id
-        WHERE d.id=$1 AND b.team_id=$2 AND i.archived_at IS NULL
+        WHERE d.id=$1 AND b.team_id=$2 AND (i.archived_at IS NULL OR i.merged_into_id IS NOT NULL)
         AND d.usage_date=(clock_timestamp() AT TIME ZONE 'Africa/Lagos')::date FOR UPDATE OF d`,[sourceId,team])).rows[0];
       if(!row||unit!==(row.portion_basis==='count'?row.count_unit:row.weight_unit))
         throw new Error('This kitchen batch or unit is no longer available. Reload the form.');

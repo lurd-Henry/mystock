@@ -89,15 +89,24 @@ export async function loadOperationalData(db,team,module,{start,end}){
     ORDER BY event_time,id`,args)).rows;
   if(module==='supply'||module==='purchase'){
     const supply=module==='supply',table=supply?'daily_supplies':'daily_purchases',time=supply?'supplied_at':'purchased_at';
-    const entries=(await db.query(`SELECT s.*,u.full_name AS recorded_by_name,s.${time} AS entry_time
+    const entries=(await db.query(`SELECT s.*,COALESCE(si.display_name,${supply?'NULL':'sg.display_name'},ci.item_name,${supply?'NULL':'cg.name'},s.item_name) AS item_name,
+      u.full_name AS recorded_by_name,s.${time} AS entry_time
       ${supply?',r.bad_stock_id,r.reversed_at':''} FROM ${table} s LEFT JOIN users u ON u.id=s.recorded_by
+      LEFT JOIN inventory_items i ON i.id=s.inventory_item_id LEFT JOIN inventory_items ci ON ci.id=i.merged_into_id
+      LEFT JOIN stock_identities si ON si.id=i.stock_identity_id
+      ${supply?'':'LEFT JOIN ingredient_catalog g ON g.id=s.ingredient_id LEFT JOIN ingredient_catalog cg ON cg.id=g.merged_into_id LEFT JOIN stock_identities sg ON sg.id=g.stock_identity_id'}
       ${supply?'LEFT JOIN bad_stock_resupplies r ON r.daily_supply_id=s.id':''}
       WHERE s.team_id=$1 AND ${bounds('s.'+time)} ORDER BY s.${time},s.id`,args)).rows;
     return {entries,events:supply?await events():[]};
   }
   if(module!=='bad_stock')throw new Error('Unknown report module.');
-  const entries=(await db.query(`SELECT b.*,u.full_name AS recorded_by_name,COALESCE(r.total,0) AS replacement_total
+  const entries=(await db.query(`SELECT b.*,COALESCE(si.display_name,sg.display_name,ci.item_name,cg.name,b.item_name) AS item_name,
+    u.full_name AS recorded_by_name,COALESCE(r.total,0) AS replacement_total
     FROM bad_stock_records b LEFT JOIN users u ON u.id=b.recorded_by
+    LEFT JOIN inventory_items i ON b.source_type='inventory' AND i.id=b.source_id
+    LEFT JOIN inventory_items ci ON ci.id=i.merged_into_id
+    LEFT JOIN ingredient_catalog g ON g.id=b.ingredient_id LEFT JOIN ingredient_catalog cg ON cg.id=g.merged_into_id
+    LEFT JOIN stock_identities si ON si.id=i.stock_identity_id LEFT JOIN stock_identities sg ON sg.id=g.stock_identity_id
     LEFT JOIN LATERAL (SELECT SUM(quantity) AS total FROM bad_stock_resupplies
       WHERE bad_stock_id=b.id AND created_at < LEAST(NOW(),(($3::date+1)::timestamp AT TIME ZONE 'Africa/Lagos'))
       AND (reversed_at IS NULL OR reversed_at >= LEAST(NOW(),(($3::date+1)::timestamp AT TIME ZONE 'Africa/Lagos')))) r ON TRUE

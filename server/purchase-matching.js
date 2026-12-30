@@ -4,6 +4,11 @@ export const destinations=['main_inventory','kitchen_ingredients'];
 const plain=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ');
 const identity=s=>canonicalName(s,{preservePreparation:true});
 export const purchaseKey=identity;
+// All writers for one stock destination share this transaction lock, including
+// spelling confirmations and merges. Separate locations retain separate balances.
+export async function lockStockDestination(db,team,destination){
+  await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[team+':stock-destination:all']);
+}
 // Suggest only a one-character spelling change in one complete word.
 function closeWord(a,b){
   if(a===b)return true;
@@ -22,9 +27,10 @@ function closeName(a,b){
 }
 export function matchPurchase(name,records,aliases=[]){
   const exact=records.filter(r=>plain(r.name)===plain(name));
-  const key=identity(name);
-  const alias=aliases.find(a=>identity(a.alias)===key);
-  const normalized=records.filter(r=>identity(r.name)===(alias?identity(alias.canonical_name):key));
+  const resolve=name=>{const key=identity(name),alias=aliases.find(a=>identity(a.alias)===key);
+    return alias?identity(alias.canonical_name):key;};
+  const key=resolve(name);
+  const normalized=records.filter(r=>resolve(r.name)===key);
   if(exact.length){
     const matches=[...exact,...normalized.filter(r=>!exact.includes(r))];
     return {type:matches.length===1?'exact':'multiple',matches};

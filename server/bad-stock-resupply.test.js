@@ -37,7 +37,7 @@ function memoryPool(){
     if(sql.includes('FROM daily_supplies')&&sql.includes('request_id'))return {rows:state.supplies.filter(s=>s.request_id===args[1])};
     if(sql.includes('FROM bad_stock_records'))return {rows:bad[args[0]]?[bad[args[0]]]:[]};
     if(sql.includes('SUM(quantity)')&&sql.includes('bad_stock_resupplies'))return {rows:[{total:state.links.filter(l=>l.bad===args[0]).reduce((a,l)=>a+l.qty,0)}]};
-    if(sql.includes('FROM inventory_items WHERE team_id'))return {rows:[{id:'item'}]};
+    if(sql.includes('SELECT id,item_name AS name'))return {rows:[{id:'item',name:'Okro',unit:'kg'}]};
     if(sql.includes('SELECT * FROM inventory_items'))return {rows:[{id:'item',unit:'kg',quantity:state.balance,count_quantity:0,count_unit:'pieces',initial_weight:3,minimum_stock:0.75}]};
     if(sql.includes('UPDATE inventory_items'))state.balance=args[1];
     if(sql.includes('INSERT INTO inventory_transactions')){const tx={id:'tx'+state.transactions.length};state.transactions.push(tx);return {rows:[tx]};}

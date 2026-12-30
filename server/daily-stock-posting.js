@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { inventoryEvent, lockInventoryName } from './inventory-workflows.js';
 import { lockResupply } from './bad-stock-resupply.js';
 import { measurement } from './stock-reconciliation.js';
-import { destinations, purchaseKey, purchaseMatches } from './purchase-matching.js';
+import { destinations, purchaseKey, purchaseMatches, lockStockDestination } from './purchase-matching.js';
 import { receivePurchasedIngredient } from './ingredient-management.js';
 
 export const registers = {
@@ -36,8 +36,7 @@ export async function postDailyStock(pool,user,kind,value,requestId,details={},p
     let purchaseMatch=null;
     if(kind==='purchase'){
       if(!destinations.includes(details.destination))throw new PostingError('Choose where this purchase should be added.',400);
-      await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
-        [user.teamId+':purchase:'+details.destination+':'+purchaseKey(value.name)]);
+      await lockStockDestination(db,user.teamId,details.destination);
       const result=await purchaseMatches(db,user.teamId,details.destination,value.name);
       if(details.matchId){
         purchaseMatch=result.matches.find(r=>r.id===details.matchId);
@@ -70,8 +69,20 @@ export async function postDailyStock(pool,user,kind,value,requestId,details={},p
       catch(error){throw new PostingError(error.message);}
       value={...value,name:replacement.record.item_name};
     }
-    const match=purchaseMatch||await lockInventoryName(db,user.teamId,value.name);
+    let match=purchaseMatch;
+    if(!match){
+      await lockStockDestination(db,user.teamId,'main_inventory');
+      const result=await purchaseMatches(db,user.teamId,'main_inventory',value.name);
+      if(details.matchId)match=result.matches.find(r=>r.id===details.matchId);
+      else if(['exact','normalized'].includes(result.type))match=result.matches[0];
+      else if(result.type==='multiple'||result.type==='suggested'&&!details.createNew)
+        throw new PostingError('Review the matching inventory items before saving.');
+      if(details.matchId&&!match)throw new PostingError('The selected item changed. Review the matches again.');
+    }
     let item=match?(await db.query('SELECT * FROM inventory_items WHERE id=$1 FOR UPDATE',[match.id])).rows[0]:null;
+    if(match&&!item)throw new PostingError('The matched item changed. Refresh and try again.');
+    if(item&&details.storageLocation&&item.storage_location&&details.storageLocation!==item.storage_location)
+      throw new PostingError('This item has a different storage location. Review the physical stock before adding it.');
     const created=!item;
     if(!item){
       const specialId='MS-'+randomUUID().replaceAll('-','').slice(0,16).toUpperCase();

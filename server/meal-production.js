@@ -31,6 +31,8 @@ export function validateProduction(input) {
     if(!['ingredient','inventory'].includes(l.kind)||!l.id||keys.has(key)||
       !Number.isFinite(Number(l.quantity))||Number(l.quantity)<=0||!stockUnits.includes(l.unit))
       throw new Error('Use unique stock items with positive quantities and supported units.');
+    if((l.notes!=null&&typeof l.notes!=='string')||String(l.notes||'').trim().length>1000)
+      throw new Error('Item notes must be 1,000 characters or fewer.');
     keys.add(key);
   }
   return notes;
@@ -77,8 +79,8 @@ export async function recordMealProduction(pool,team,actor,input) {
       if(!inserted){
         const prior=(await db.query('SELECT * FROM food_production_records WHERE team_id=$1 AND request_id=$2',[team,requestId])).rows[0];
         if(prior.meal_id!==mealId||prior.chef_id!==chefId||prior.servings!==servings||
-          JSON.stringify(prior.recipe_snapshot.lines.map(l=>[l.kind,l.id,Number(l.quantity),l.unit]))!==
-          JSON.stringify(lines.map(l=>[l.kind,l.id,Number(l.quantity),l.unit]))||prior.notes!==notes)
+          JSON.stringify(prior.recipe_snapshot.lines.map(l=>[l.kind,l.id,Number(l.quantity),l.unit,String(l.notes||'').trim()]))!==
+          JSON.stringify(lines.map(l=>[l.kind,l.id,Number(l.quantity),l.unit,String(l.notes||'').trim()]))||prior.notes!==notes)
           throw new Error('This production reference was already used.');
         await db.query('COMMIT');return prior;
       }
@@ -131,13 +133,14 @@ export async function recordMealProduction(pool,team,actor,input) {
            count?before:item.count_quantity,count?after:item.count_quantity,'Meal production '+inserted.id,item.unit,item.count_unit])).rows[0].id;
       }
       consumed.push({kind:l.kind,id:l.id,name:item.name||item.item_name,category:item.category||'Ingredient',
-        quantity,unit,remaining:after,movementId:movement});
+        quantity,unit,remaining:after,movementId:movement,notes:[String(l.notes||'').trim(),appendToExisting?notes:''].filter(Boolean).join('\n')});
     }
     let finalLines=consumed;
     if(appendToExisting){
       const byKey=new Map(existingLines.map(line=>[existingKey(line),line]));
       for(const line of consumed){const key=existingKey(line),prior=byKey.get(key);
         byKey.set(key,prior?{...line,quantity:Math.round((Number(prior.quantity)+Number(line.quantity))*1000)/1000,
+          notes:[...new Set([prior.notes,line.notes].filter(Boolean))].join('\n'),
           movementIds:[...(prior.movementIds||[prior.movementId].filter(Boolean)),line.movementId].filter(Boolean)}:line);}
       finalLines=[...byKey.values()];
     }

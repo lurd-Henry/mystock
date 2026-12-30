@@ -1,5 +1,5 @@
 -- FitMeals import. Replace the all-zero UUID with your restaurant team ID.
--- Apply migration 013 first. Live quantities and prices are not inferred.
+-- Apply migrations through 034 first. Live quantities and prices are not inferred.
 BEGIN;
 CREATE TEMP TABLE fitmeals_import_team(id uuid PRIMARY KEY) ON COMMIT DROP;
 INSERT INTO fitmeals_import_team SELECT id FROM teams WHERE id='00000000-0000-0000-0000-000000000000';
@@ -8,8 +8,9 @@ DO $$ BEGIN
     RAISE EXCEPTION 'Replace the all-zero UUID with an existing team ID.';
   END IF;
 END $$;
-INSERT INTO ingredient_catalog(team_id,source_key,name,source_unit,source_amount,source_quantity,source_cost)
-SELECT v.* FROM fitmeals_import_team team CROSS JOIN LATERAL (VALUES
+CREATE TEMP TABLE fitmeals_ingredient_source ON COMMIT DROP AS
+SELECT v.*,mystock_resolve_stock_identity(v.team_id,v.name) AS identity_id
+FROM fitmeals_import_team team CROSS JOIN LATERAL (VALUES
 (team.id,'fitmeals-ingredients:2','Chicken Breast (Boneless)','10kg','53000','1','53000'),
 (team.id,'fitmeals-ingredients:3','Chicken Lap','21 pcs','43000','1','43000'),
 (team.id,'fitmeals-ingredients:4','Steak Top  Beef','1kg','9000','1','9000'),
@@ -105,8 +106,21 @@ SELECT v.* FROM fitmeals_import_team team CROSS JOIN LATERAL (VALUES
 (team.id,'fitmeals-ingredients:98','Flour','1kg','1800','1','1800'),
 (team.id,'fitmeals-ingredients:99','Corn Starch','1 pack','1600','1','1600'),
 (team.id,'fitmeals-ingredients:100','Basmati Rice','5kg','18500','1','18500')
-) AS v(team_id,source_key,name,source_unit,source_amount,source_quantity,source_cost)
+) AS v(team_id,source_key,name,source_unit,source_amount,source_quantity,source_cost);
+INSERT INTO ingredient_catalog(team_id,source_key,name,source_unit,source_amount,source_quantity,source_cost)
+SELECT DISTINCT ON (s.team_id,s.identity_id) s.team_id,s.source_key,s.name,s.source_unit,s.source_amount,s.source_quantity,s.source_cost
+FROM fitmeals_ingredient_source s
+WHERE NOT EXISTS (SELECT 1 FROM ingredient_catalog i WHERE i.team_id=s.team_id
+  AND (i.stock_identity_id=s.identity_id AND i.archived_at IS NULL OR i.source_key=s.source_key))
+ORDER BY s.team_id,s.identity_id,s.source_key
 ON CONFLICT(team_id,source_key) DO NOTHING;
+INSERT INTO stock_import_identity_links(team_id,source_name,source_key,destination,record_id,source_values)
+SELECT s.team_id,'FitMeals ingredients',s.source_key,'kitchen_ingredients',x.id,to_jsonb(s)
+FROM fitmeals_ingredient_source s LEFT JOIN LATERAL (
+  SELECT CASE WHEN count(*)=1 THEN min(i.id::text)::uuid END AS id FROM ingredient_catalog i
+  WHERE i.team_id=s.team_id AND i.stock_identity_id=s.identity_id AND i.archived_at IS NULL
+) x ON TRUE
+ON CONFLICT DO NOTHING;
 INSERT INTO kitchen_supply_register(team_id,source_key,name,brand,description,quantity_description,item_condition)
 SELECT v.* FROM fitmeals_import_team team CROSS JOIN LATERAL (VALUES
 (team.id,'fitmeals-supplies:2','MICROWAVE','POLYSTAR','15 LITRS','1','OLD'),
@@ -285,19 +299,30 @@ INSERT INTO fitmeals_inventory_source VALUES
 ('ING-200','Beetroot','Produce','Walk-in Cooler','kg','{"SKU":"ING-200","Ingredient Name":"Beetroot","Category":"Produce","Storage Location":"Walk-in Cooler","Unit of Measure":"kg","Par Level":"1","On-Hand Stock":"1,050","Total Value":"₦4,200,000.00","Stock Status":"In Stock","Unit Cost (₦)":"₦4,000.00","Reorder Qty Needed":"0","Unit Quantity":"1kg"}'::jsonb),
 ('ING-201','Cooking Cream','Dairy & Eggs','Walk-in Cooler','Liter','{"SKU":"ING-201","Ingredient Name":"Cooking Cream","Category":"Dairy & Eggs","Storage Location":"Walk-in Cooler","Unit of Measure":"Liter","Par Level":"1ltr","On-Hand Stock":"1,060","Total Value":"₦9,010,000.00","Stock Status":"In Stock","Unit Cost (₦)":"₦8,500.00","Reorder Qty Needed":"0","Unit Quantity":"1"}'::jsonb),
 ('ING-202','Fresh Lemon','Produce','Walk-in Cooler','kg','{"SKU":"ING-202","Ingredient Name":"Fresh Lemon","Category":"Produce","Storage Location":"Walk-in Cooler","Unit of Measure":"kg","Par Level":"1kg","On-Hand Stock":"1,985","Total Value":"₦11,910,000.00","Stock Status":"In Stock","Unit Cost (₦)":"₦6,000.00","Reorder Qty Needed":"0","Unit Quantity":"1kg"}'::jsonb);
+ALTER TABLE fitmeals_inventory_source ADD COLUMN identity_id UUID;
+UPDATE fitmeals_inventory_source s SET identity_id=mystock_resolve_stock_identity(team.id,s.name)
+FROM fitmeals_import_team team;
 WITH added AS (
   INSERT INTO inventory_items(team_id,special_id,item_name,category,storage_location,unit,count_unit)
-  SELECT team.id,s.sku,s.name,NULLIF(s.category,''),NULLIF(s.location,''),
+  SELECT DISTINCT ON (s.identity_id) team.id,s.sku,s.name,NULLIF(s.category,''),NULLIF(s.location,''),
     CASE lower(s.unit) WHEN 'kg' THEN 'kg' WHEN 'g' THEN 'g' WHEN 'liter' THEN 'litre' ELSE NULL END,
     CASE lower(s.unit) WHEN 'pack' THEN 'pack' ELSE 'pieces' END
   FROM fitmeals_inventory_source s CROSS JOIN fitmeals_import_team team
   WHERE NOT EXISTS (SELECT 1 FROM inventory_items i WHERE i.team_id=team.id
-    AND (i.special_id=s.sku OR lower(trim(i.item_name))=lower(trim(s.name))))
+    AND (i.special_id=s.sku OR i.stock_identity_id=s.identity_id AND i.archived_at IS NULL))
+  ORDER BY s.identity_id,s.sku
   ON CONFLICT(team_id,special_id) DO NOTHING
   RETURNING id,team_id
 )
 INSERT INTO inventory_activity_events(team_id,item_id,event_type,notes)
 SELECT team_id,id,'item_added','FitMeals inventory import' FROM added;
+INSERT INTO stock_import_identity_links(team_id,source_name,source_key,destination,record_id,source_values)
+SELECT team.id,'FitMeals inventory',s.sku,'main_inventory',x.id,to_jsonb(s)
+FROM fitmeals_inventory_source s CROSS JOIN fitmeals_import_team team
+LEFT JOIN LATERAL (SELECT CASE WHEN count(*)=1 THEN min(i.id::text)::uuid END AS id
+  FROM inventory_items i WHERE i.team_id=team.id AND i.stock_identity_id=s.identity_id AND i.archived_at IS NULL
+  AND coalesce(i.storage_location,'')=coalesce(s.location,'')) x ON TRUE
+ON CONFLICT DO NOTHING;
 -- Preserve existing balances, prices and locations. Attach source data only to matching SKUs and names.
 UPDATE inventory_items i SET storage_location=NULLIF(s.location,'')
 FROM fitmeals_inventory_source s,fitmeals_import_team team

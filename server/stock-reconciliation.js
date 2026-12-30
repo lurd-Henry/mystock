@@ -16,40 +16,46 @@ export async function listReconciledStock(pool,teamId=null,{materialize=true}={}
   const date=`${dateParts.year}-${dateParts.month}-${dateParts.day}`;
   if(materialize)for(const team of teams)await readKitchenDays(pool,team.id,date,date);
   const {rows}=await pool.query(`
-    SELECT team_id,id::text AS "sourceId",item_name AS name,unit,CASE WHEN physically_unavailable THEN 0 ELSE quantity END AS quantity,minimum_stock AS threshold,
-      category,'inventory' AS location,NULL::text AS "sourceName",0::numeric AS baseline
+    SELECT team_id,id::text AS "sourceId",COALESCE((SELECT display_name FROM stock_identities s WHERE s.id=inventory_items.stock_identity_id),item_name) AS name,
+      unit,CASE WHEN physically_unavailable THEN 0 ELSE quantity END AS quantity,minimum_stock AS threshold,
+      category,'inventory' AS location,NULL::text AS "sourceName",0::numeric AS baseline,stock_identity_id::text AS "identityId"
     FROM inventory_items WHERE archived_at IS NULL AND unit IS NOT NULL
       AND (quantity>0 OR minimum_stock>0 OR initial_weight>0) AND ($1::uuid IS NULL OR team_id=$1)
     UNION ALL
-    SELECT team_id,id::text,item_name,count_unit,CASE WHEN physically_unavailable THEN 0 ELSE count_quantity END,minimum_count_quantity,category,'inventory',NULL,0
+    SELECT team_id,id::text,COALESCE((SELECT display_name FROM stock_identities s WHERE s.id=inventory_items.stock_identity_id),item_name),
+      count_unit,CASE WHEN physically_unavailable THEN 0 ELSE count_quantity END,minimum_count_quantity,category,'inventory',NULL,0,stock_identity_id::text
     FROM inventory_items WHERE archived_at IS NULL AND count_unit IS NOT NULL
       AND (count_quantity>0 OR minimum_count_quantity>0 OR initial_count>0) AND ($1::uuid IS NULL OR team_id=$1)
     UNION ALL
-    SELECT i.team_id,i.id::text,i.name,i.stock_unit,i.stock_quantity,COALESCE(i.low_stock_threshold,(
+    SELECT i.team_id,i.id::text,COALESCE(si.display_name,i.name),i.stock_unit,i.stock_quantity,COALESCE(i.low_stock_threshold,(
       SELECT m.new_quantity/2 FROM ingredient_stock_movements m WHERE m.ingredient_id=i.id
       AND m.action IN ('opening','restock') ORDER BY m.created_at DESC LIMIT 1)),
-      'Kitchen ingredient','ingredient',NULL,0 FROM ingredient_catalog i
+      'Kitchen ingredient','ingredient',NULL,0,i.stock_identity_id::text FROM ingredient_catalog i LEFT JOIN stock_identities si ON si.id=i.stock_identity_id
     WHERE i.archived_at IS NULL AND i.stock_unit IS NOT NULL AND ($1::uuid IS NULL OR i.team_id=$1)
     UNION ALL
-    SELECT team_id,id::text,name,stock_unit,available_quantity,low_stock_threshold,'Kitchen supply','supply',NULL,0
+    SELECT team_id,id::text,name,stock_unit,available_quantity,low_stock_threshold,'Kitchen supply','supply',NULL,0,NULL::text
     FROM kitchen_supply_register WHERE archived_at IS NULL AND available_quantity IS NOT NULL AND ($1::uuid IS NULL OR team_id=$1)
     UNION ALL
-    SELECT b.team_id,b.item_id::text,b.item_name,
+    SELECT b.team_id,COALESCE(i.merged_into_id,b.item_id)::text,
+      CASE WHEN b.parent_batch_id IS NULL THEN COALESCE(si.display_name,c.item_name,b.item_name) ELSE b.item_name END,
       CASE WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight' THEN b.weight_unit ELSE b.count_unit END,
-      GREATEST(0,d.opening_portions+d.prepared_portions-d.used_portions),NULL,'Kitchen usage','kitchen',i.item_name,
+      GREATEST(0,d.opening_portions+d.prepared_portions-d.used_portions),NULL,'Kitchen usage','kitchen',COALESCE(c.item_name,i.item_name),
       CASE WHEN b.parent_batch_id IS NOT NULL THEN 0 WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight'
-        THEN b.weight ELSE b.item_count END
-    FROM kitchen_usage_batches b JOIN inventory_items i ON i.id=b.item_id AND i.archived_at IS NULL
+        THEN b.weight ELSE b.item_count END,i.stock_identity_id::text
+    FROM kitchen_usage_batches b JOIN inventory_items i ON i.id=b.item_id
+    LEFT JOIN inventory_items c ON c.id=i.merged_into_id
+    LEFT JOIN stock_identities si ON si.id=i.stock_identity_id
     JOIN LATERAL (SELECT * FROM kitchen_usage_days d WHERE d.batch_id=b.id AND d.usage_date<=$2::date
       ORDER BY d.usage_date DESC LIMIT 1) d ON TRUE
-    WHERE b.received_date<=$2::date AND ($1::uuid IS NULL OR b.team_id=$1)
+    WHERE (i.archived_at IS NULL OR i.merged_into_id IS NOT NULL)
+      AND b.received_date<=$2::date AND ($1::uuid IS NULL OR b.team_id=$1)
   `,[teamId,date]);
   const aliases=(await pool.query('SELECT team_id,alias,canonical_name FROM ingredient_aliases WHERE ($1::uuid IS NULL OR team_id=$1)',[teamId])).rows;
   return reconcileStock(rows,aliases);
 }
 const preparations=new Set(['fresh','frozen','dried','marinated','portioned','chopped','grilled','smoked','cooked','raw','peeled','cleaned','boiled','diced','sliced']);
 const cuts=new Set(['offcut','offcuts']);
-const plurals={prawns:'prawn',laps:'lap',chickens:'chicken',tomatoes:'tomato',potatoes:'potato',onions:'onion',
+const plurals={crabs:'crab',prawns:'prawn',laps:'lap',chickens:'chicken',tomatoes:'tomato',potatoes:'potato',onions:'onion',
   eggs:'egg',carrots:'carrot',bananas:'banana',lemons:'lemon',limes:'lime',peppers:'pepper',mushrooms:'mushroom'};
 export function canonicalName(value,{preservePreparation=false}={}){
   const words=String(value||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(/\s+/).filter(Boolean);
@@ -61,11 +67,13 @@ export function canonicalName(value,{preservePreparation=false}={}){
   return words.join(' ');
 }
 export async function saveIngredientAlias(pool,team,actor,alias,target){
-  const from=canonicalName(alias),to=canonicalName(target);
+  const identity=name=>canonicalName(name,{preservePreparation:true});
+  const from=identity(alias),to=identity(target);
   if(!from||!to||from===to||String(alias).length>150||String(target).length>150)throw new Error('Enter two distinct ingredient names.');
   const names=(await pool.query(`SELECT item_name AS name FROM inventory_items WHERE team_id=$1 AND archived_at IS NULL
-    UNION SELECT name FROM ingredient_catalog WHERE team_id=$1 AND archived_at IS NULL`,[team])).rows.map(r=>canonicalName(r.name));
+    UNION SELECT name FROM ingredient_catalog WHERE team_id=$1 AND archived_at IS NULL`,[team])).rows.map(r=>identity(r.name));
   if(!names.includes(to))throw new Error('The canonical ingredient must exist in this workspace.');
+  if(names.includes(from))throw new Error('This name has an existing stock record. Use Duplicate stock review to merge it safely.');
   await pool.query(`INSERT INTO ingredient_aliases(team_id,alias,canonical_name,confirmed_by) VALUES($1,$2,$3,$4)
     ON CONFLICT(team_id,alias) DO UPDATE SET canonical_name=EXCLUDED.canonical_name,confirmed_by=EXCLUDED.confirmed_by,created_at=NOW()`,[team,from,to,actor]);
   return {ok:true};
@@ -107,13 +115,17 @@ export function locationReport(group){
 export function reconcileStock(records,aliases=[]){
   const mapping=new Map(aliases.map(a=>[`${a.team_id}:${canonicalName(a.alias)}`,canonicalName(a.canonical_name)]));
   const canonical=(team,name)=>mapping.get(`${team}:${canonicalName(name)}`)||canonicalName(name);
-  const inventory=new Map();
-  for(const r of records)if(r.location==='inventory')inventory.set(`${r.team_id}:${r.sourceId}`,canonical(r.team_id,r.name));
+  const inventory=new Map(),identities=new Map();
+  const strictName=n=>canonicalName(n,{preservePreparation:true});
+  for(const r of records)if(r.identityId)identities.set(`${r.team_id}:${strictName(r.name)}`,'id:'+r.identityId);
+  const identity=r=>r.identityId?'id:'+r.identityId:
+    identities.get(`${r.team_id}:${strictName(r.name)}`)||canonical(r.team_id,r.name);
+  for(const r of records)if(r.location==='inventory')inventory.set(`${r.team_id}:${r.sourceId}`,identity(r));
   const groups=new Map();
   for(const r of records){
     if(r.quantity==null||r.quantity===''||!Number.isFinite(Number(r.quantity))||!r.unit)continue;
     const [unit,factor]=measurement(r.unit);
-    const name=(r.location==='kitchen'&&(inventory.get(`${r.team_id}:${r.sourceId}`)||canonical(r.team_id,r.sourceName)))||canonical(r.team_id,r.name);
+    const name=(r.location==='kitchen'&&inventory.get(`${r.team_id}:${r.sourceId}`))||identity(r);
     if(!name||!unit)continue;
     const key=JSON.stringify([r.team_id,name,unit]);
     let g=groups.get(key);

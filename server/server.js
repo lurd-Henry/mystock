@@ -18,6 +18,7 @@ import { listReconciledStock, stockLevel, saveIngredientAlias, ingredientMatchRe
 import { configureBadStock, badStockHistory } from './bad-stock-resupply.js';
 import { badStockSources, recordLocatedBadStock } from './located-bad-stock.js';
 import { createAdminReportRouter } from './admin-inventory-reports.js';
+import { createIdentityRouter } from './stock-identity-corrections.js';
 
 import pool from "./config/db.js";
 
@@ -59,6 +60,7 @@ app.use("/api/staff", createStaffPermissionsRouter({ pool, authenticate, allow }
 app.use("/api/daily-supply", createDailySupplyRouter({ pool, authenticate, allow }));
 app.use("/api/daily-purchase", createDailyPurchaseRouter({ pool, authenticate, allow }));
 app.use('/api/admin-reports',createAdminReportRouter({pool,authenticate,allow}));
+app.use('/api/stock-identity',createIdentityRouter({pool,authenticate,allow}));
 app.get('/api/bad-stock/sources',authenticate,allow('admin','inventory_supervisor'),async(req,res)=>{
     try{res.json({rows:await badStockSources(pool,req.user.teamId)});}
     catch(error){console.error('Bad-stock sources:',error.message);res.status(500).json({message:'Could not load stock sources.'});}
@@ -177,7 +179,7 @@ app.use("/api/inventory", createInventoryWorkflows({pool,authenticate,allow}));
 
 app.get("/api/inventory", authenticate, async (req, res) => {
     try {
-        const { rows } = await pool.query(`SELECT inventory_items.*,
+        const { rows } = await pool.query(`SELECT inventory_items.*,si.display_name AS canonical_name,
             ROUND(inventory_items.quantity * inventory_items.unit_value + inventory_items.count_quantity * inventory_items.count_unit_value,2) AS total_value,
             CASE WHEN inventory_items.physically_unavailable OR (inventory_items.quantity=0 AND inventory_items.count_quantity=0) THEN 'Out of Stock'
                  WHEN inventory_items.minimum_stock>0 AND inventory_items.quantity<=inventory_items.minimum_stock THEN 'Low on Stock'
@@ -194,12 +196,13 @@ app.get("/api/inventory", authenticate, async (req, res) => {
             COALESCE((SELECT SUM(t.count_quantity) FROM inventory_transactions t
               WHERE t.item_id=inventory_items.id AND t.transaction_type='stock_withdrawn'
                 AND (t.created_at AT TIME ZONE 'Africa/Lagos')::date=(NOW() AT TIME ZONE 'Africa/Lagos')::date),0) AS used_count_today
-          FROM inventory_items
+          FROM inventory_items LEFT JOIN stock_identities si ON si.id=inventory_items.stock_identity_id
           WHERE inventory_items.team_id=$1 AND inventory_items.archived_at IS NULL
           ORDER BY lower(COALESCE(inventory_items.category,'Uncategorized')), lower(inventory_items.item_name)`, [req.user.teamId]);
         const levels=await listReconciledStock(pool,req.user.teamId);
         const byItem=new Map(levels.flatMap(level=>(level.inventoryIds||[]).map(id=>[id,level])));
         res.json({items:rows.map(row=>{
+          row={...row,item_name:row.canonical_name||row.item_name};
           const group=byItem.get(row.id);
           if(!group)return row;
           const status=stockLevel(group.quantity,group.threshold);
@@ -248,8 +251,8 @@ app.post("/api/inventory", authenticate, allow("inventory_supervisor"), async (r
     const client = await pool.connect();
     try {
         await client.query("BEGIN");
-        const duplicate = await lockInventoryName(client,req.user.teamId,itemName);
-        if (duplicate) {await client.query("ROLLBACK");return res.status(409).json({code:"DUPLICATE_ITEM",message:"An item with this name already exists. Select it to receive stock.",item:duplicate});}
+        const duplicate = await lockInventoryName(client,req.user.teamId,itemName,null,req.body?.createNew===true);
+        if (duplicate) {await client.query("ROLLBACK");return res.status(409).json({code:duplicate.suggested?"SUGGESTED_ITEM":"DUPLICATE_ITEM",message:duplicate.suggested?"Did you mean this existing item?":"An item with this name already exists. Select it to receive stock.",item:duplicate});}
         const resolvedSpecialId = String(specialId).trim() || `MS-${crypto.randomBytes(8).toString("hex").toUpperCase()}`;
         const result = await client.query(`INSERT INTO inventory_items(team_id,special_id,item_name,category,unit,count_unit,quantity,count_quantity,minimum_stock,minimum_count_quantity,unit_value,count_unit_value,shopify_variant_id,created_by,initial_weight,initial_count,storage_location)
           VALUES($1,$2,$3,$4,NULLIF($5,''),$6,$7,$8,$9,$10,$11,$12,NULLIF($13,''),$14,NULLIF($7::numeric,0),NULLIF($8::numeric,0),NULLIF($15,'')) RETURNING *`, [req.user.teamId, resolvedSpecialId, itemName.trim(), category.trim(), String(unit).trim(), String(countUnit).trim() || "pieces", qty, countQty, min, minCount, price, countPrice, String(shopifyVariantId).trim(), req.user.sub, storageLocation.trim()]);

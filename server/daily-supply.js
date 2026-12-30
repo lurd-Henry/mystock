@@ -58,10 +58,14 @@ export function createDailyRegisterRouter({pool, authenticate, allow},kind) {
     const date = String(req.query.date || '');
     if (!validSupplyDate(date)) return res.status(400).json({message:'Choose a valid supply date.'});
     try {
-      const {rows} = await pool.query(`SELECT s.*,s.${reg.time} AS supplied_at,
+      const {rows} = await pool.query(`SELECT s.*,COALESCE(si.display_name,${kind==='supply'?'NULL':'sg.display_name'},ci.item_name,${kind==='supply'?'NULL':'cg.name'},s.item_name) AS item_name,
+        s.${reg.time} AS supplied_at,
         to_char(s.${reg.date},'YYYY-MM-DD') AS entry_date,u.full_name AS recorded_by_name
         ${kind==='supply'?`,r.bad_stock_id,r.reversed_at`:''}
         FROM ${reg.table} s JOIN users u ON u.id=s.recorded_by
+        LEFT JOIN inventory_items i ON i.id=s.inventory_item_id LEFT JOIN inventory_items ci ON ci.id=i.merged_into_id
+        LEFT JOIN stock_identities si ON si.id=i.stock_identity_id
+        ${kind==='supply'?'':'LEFT JOIN ingredient_catalog g ON g.id=s.ingredient_id LEFT JOIN ingredient_catalog cg ON cg.id=g.merged_into_id LEFT JOIN stock_identities sg ON sg.id=g.stock_identity_id'}
         ${kind==='supply'?'LEFT JOIN bad_stock_resupplies r ON r.daily_supply_id=s.id':''}
         WHERE s.team_id=$1 AND s.${reg.date}=$2::date ORDER BY s.${reg.time} DESC,s.id`,[req.user.teamId,date]);
       res.json({entries:rows});

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { resupplySummary } from './bad-stock-resupply.js';
 import { measurement } from './stock-reconciliation.js';
+import { purchaseMatches, lockStockDestination } from './purchase-matching.js';
 
 export const stockUnits=['kg','g','litres','ml','pieces','pack','crate','carton','bag','bottle','box','tray','set','pair'];
 const clean=value=>typeof value==='string'?value.trim():'';
@@ -45,7 +46,7 @@ export async function receivePurchasedIngredient(db,team,actor,{id,name,quantity
   const move=await movement(db,row.id,established?'restock':'opening',before,after,target,actor,'Daily purchase');
   return {id:row.id,movementId:move.id};
 }
-export async function addIngredient(pool,team,actor,{name,quantity,unit,ingredientId}) {
+export async function addIngredient(pool,team,actor,{name,quantity,unit,ingredientId,createNew=false,matchId=null}) {
   const title=clean(name), measure=stockMeasure(quantity,unit,true);
   if(!title||title.length>150)throw new Error('Enter an ingredient name of up to 150 characters.');
   return transaction(pool,async db=>{
@@ -56,8 +57,15 @@ export async function addIngredient(pool,team,actor,{name,quantity,unit,ingredie
       await movement(db,row.id,'opening',0,measure.quantity,measure.unit,actor,'Opening stock');
       return {id:row.id};
     }
-    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[team+':ingredient:'+title.toLowerCase()]);
-    const duplicate=(await db.query('SELECT * FROM ingredient_catalog WHERE team_id=$1 AND lower(trim(name))=lower($2) AND archived_at IS NULL FOR UPDATE',[team,title])).rows[0];
+    await lockStockDestination(db,team,'kitchen_ingredients');
+    const match=await purchaseMatches(db,team,'kitchen_ingredients',title);
+    if(match.type==='multiple')throw new Error('Review duplicate ingredient records before adding stock.');
+    if(match.type==='suggested'&&!createNew&&!matchId)
+      throw new Error('Possible existing ingredient: '+match.matches[0].name+'. Select it or confirm a different product.');
+    const chosen=matchId?match.matches.find(r=>r.id===matchId):
+      ['exact','normalized'].includes(match.type)?match.matches[0]:null;
+    if(matchId&&!chosen)throw new Error('The selected ingredient has changed.');
+    const duplicate=chosen?await ingredient(db,team,chosen.id):null;
     if(duplicate){
       if(duplicate.stock_unit&&duplicate.stock_unit!==measure.unit)throw new Error('Use the existing ingredient unit: '+duplicate.stock_unit+'.');
       const before=Number(duplicate.stock_quantity), after=Math.round((before+measure.quantity)*1000)/1000;
@@ -128,11 +136,13 @@ export async function readIngredientDays(pool,team,start,end) {
   const {rows}=await pool.query(`WITH dates AS (
       SELECT d::date AS day FROM generate_series($2::date,$3::date,interval '1 day') d
     ), balances AS (
-      SELECT i.id AS ingredient_id,i.name AS item_name,i.stock_unit AS unit,d.day,
+      SELECT i.id AS original_id,COALESCE(i.merged_into_id,i.id) AS ingredient_id,
+        COALESCE(si.display_name,c.name,i.name) AS item_name,i.stock_unit AS unit,d.day,
         CASE WHEN d.day=(clock_timestamp() AT TIME ZONE 'Africa/Lagos')::date
           THEN i.stock_quantity ELSE COALESCE(m.new_quantity,0) END AS remaining,
         COALESCE(u.used,0) AS used
-      FROM ingredient_catalog i CROSS JOIN dates d
+      FROM ingredient_catalog i CROSS JOIN dates d LEFT JOIN ingredient_catalog c ON c.id=i.merged_into_id
+      LEFT JOIN stock_identities si ON si.id=i.stock_identity_id
       LEFT JOIN LATERAL (
         SELECT new_quantity FROM ingredient_stock_movements
         WHERE ingredient_id=i.id AND created_at < ((d.day+1)::timestamp AT TIME ZONE 'Africa/Lagos')
@@ -142,13 +152,21 @@ export async function readIngredientDays(pool,team,start,end) {
         SELECT SUM(quantity_used) AS used FROM kitchen_ingredient_usage
         WHERE ingredient_id=i.id AND usage_date=d.day AND unit_used=i.stock_unit AND spoilage_id IS NULL
       ) u ON TRUE
-      WHERE i.team_id=$1 AND i.archived_at IS NULL AND i.stock_unit IS NOT NULL
+      WHERE i.team_id=$1 AND (i.archived_at IS NULL OR
+        (i.merged_into_id IS NOT NULL AND d.day < (i.merged_at AT TIME ZONE 'Africa/Lagos')::date)) AND i.stock_unit IS NOT NULL
     )
     SELECT b.ingredient_id,item_name,unit,to_char(day,'YYYY-MM-DD') AS usage_date,
       remaining,used,LEAST(COALESCE(p.portion,remaining+used),remaining+used) AS portion
-    FROM balances b LEFT JOIN ingredient_daily_portions p ON p.ingredient_id=b.ingredient_id AND p.usage_date=b.day
+    FROM balances b LEFT JOIN ingredient_daily_portions p ON p.ingredient_id=b.original_id AND p.usage_date=b.day
     WHERE remaining>0 OR used>0 ORDER BY day,lower(item_name),b.ingredient_id`,[team,start,end]);
-  return rows;
+  const grouped=new Map();
+  for(const row of rows){
+    const key=[row.ingredient_id,row.usage_date,row.unit].join(':');
+    const prior=grouped.get(key);
+    if(prior){for(const field of ['remaining','used','portion'])prior[field]=Math.round((Number(prior[field])+Number(row[field]))*1000)/1000;}
+    else grouped.set(key,{...row});
+  }
+  return [...grouped.values()];
 }
 
 // The daily total is cumulative. Only the increase creates a stock movement.
@@ -226,7 +244,12 @@ export async function processBadStock(pool,team,actor,id) {
   });
 }
 export async function listBadStock(pool,team,pending=false) {
-  const {rows}=await pool.query(`SELECT b.*,u.full_name AS recorded_by_name,COALESCE(r.total,0) AS replacement_total FROM bad_stock_records b
+  const {rows}=await pool.query(`SELECT b.*,COALESCE(si.display_name,sg.display_name,ci.item_name,cg.name,b.item_name) AS item_name,
+    u.full_name AS recorded_by_name,COALESCE(r.total,0) AS replacement_total FROM bad_stock_records b
+    LEFT JOIN inventory_items i ON b.source_type='inventory' AND i.id=b.source_id
+    LEFT JOIN inventory_items ci ON ci.id=i.merged_into_id
+    LEFT JOIN ingredient_catalog g ON g.id=b.ingredient_id LEFT JOIN ingredient_catalog cg ON cg.id=g.merged_into_id
+    LEFT JOIN stock_identities si ON si.id=i.stock_identity_id LEFT JOIN stock_identities sg ON sg.id=g.stock_identity_id
     LEFT JOIN LATERAL (SELECT SUM(quantity) AS total FROM bad_stock_resupplies WHERE bad_stock_id=b.id AND reversed_at IS NULL) r ON TRUE
     JOIN users u ON u.id=b.recorded_by WHERE b.team_id=$1 AND ($2::boolean=FALSE OR b.status='pending')
     ORDER BY b.recorded_at DESC`,[team,pending]);

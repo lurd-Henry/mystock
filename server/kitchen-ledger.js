@@ -40,12 +40,13 @@ async function withLedger(pool, teamId, work) {
 async function syncSources(db,teamId,today) {
   await db.query(`INSERT INTO kitchen_usage_batches(team_id,item_id,transaction_id,item_name,weight,weight_unit,
       item_count,count_unit,received_by,recorded_by,received_at,received_date)
-    SELECT i.team_id,i.id,t.id,i.item_name,t.quantity,COALESCE(t.weight_unit_snapshot,i.unit),
+    SELECT i.team_id,i.id,t.id,COALESCE(c.item_name,i.item_name),t.quantity,COALESCE(t.weight_unit_snapshot,i.unit),
       t.count_quantity,COALESCE(t.count_unit_snapshot,i.count_unit),
       CASE WHEN t.transaction_type='stock_withdrawn' THEN t.performed_by ELSE t.received_by END,
       t.performed_by,t.created_at,(t.created_at AT TIME ZONE 'Africa/Lagos')::date
     FROM inventory_transactions t JOIN inventory_items i ON i.id=t.item_id
-    WHERE i.team_id=$1 AND i.archived_at IS NULL AND t.transaction_type IN ('stock_withdrawn','supervisor_deduction')
+    LEFT JOIN inventory_items c ON c.id=i.merged_into_id
+    WHERE i.team_id=$1 AND (i.archived_at IS NULL OR i.merged_into_id IS NOT NULL) AND t.transaction_type IN ('stock_withdrawn','supervisor_deduction')
       AND COALESCE(t.notes,'') NOT LIKE 'Meal production %'
       AND (t.created_at AT TIME ZONE 'Africa/Lagos')::date <= $2::date
       AND NOT EXISTS (SELECT 1 FROM inventory_transactions r WHERE r.reverses_transaction_id=t.id)
@@ -82,10 +83,14 @@ async function materialize(db,teamId,through) {
 
 const daySelect = `SELECT d.id,d.batch_id,to_char(d.usage_date,'YYYY-MM-DD') AS usage_date,d.previous_day_id,
   d.opening_portions,d.prepared_portions,d.used_portions,d.version,d.portion_basis,
-  b.item_id,b.transaction_id,b.item_name,b.weight,b.weight_unit,b.item_count,b.count_unit,
+  COALESCE(i.merged_into_id,b.item_id) AS item_id,b.transaction_id,
+  CASE WHEN b.parent_batch_id IS NULL THEN COALESCE(si.display_name,c.item_name,b.item_name) ELSE b.item_name END AS item_name,
+  b.weight,b.weight_unit,b.item_count,b.count_unit,
   b.received_by,b.recorded_by,b.received_at,to_char(b.received_date,'YYYY-MM-DD') AS received_date,
   recipient.full_name AS received_name,recorder.full_name AS recorded_name
   FROM kitchen_usage_days d JOIN kitchen_usage_batches b ON b.id=d.batch_id
+  JOIN inventory_items i ON i.id=b.item_id LEFT JOIN inventory_items c ON c.id=i.merged_into_id
+  LEFT JOIN stock_identities si ON si.id=i.stock_identity_id
   LEFT JOIN users recipient ON recipient.id=b.received_by JOIN users recorder ON recorder.id=b.recorded_by`;
 
 export async function readKitchenDays(pool,teamId,start,end) {
@@ -94,7 +99,7 @@ export async function readKitchenDays(pool,teamId,start,end) {
     await syncSources(db,teamId,today);
     await materialize(db,teamId,end);
     const {rows} = await db.query(daySelect+` WHERE b.team_id=$1 AND d.usage_date BETWEEN $2::date AND $3::date
-      AND EXISTS (SELECT 1 FROM inventory_items i WHERE i.id=b.item_id AND i.archived_at IS NULL)
+      AND (i.archived_at IS NULL OR i.merged_into_id IS NOT NULL)
       ORDER BY d.usage_date,b.item_name,b.id`,[teamId,start,end]);
     return {today,days:rows.map(d=>({...d,remaining:closingBalance(d),carried_forward:!!d.previous_day_id}))};
   });
@@ -231,7 +236,9 @@ export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
         }
         const merged=new Map(existingLines.map(line=>[`received:${line.dayId||line.id}:${line.unit}`,line]));
         for(const line of lines){const key=`received:${line.dayId||line.id}:${line.unit}`,prior=merged.get(key);
-          merged.set(key,prior?{...line,quantity:Math.round((Number(prior.quantity)+Number(line.quantity))*1000)/1000}:line);}
+          const noted={...line,notes};
+          merged.set(key,prior?{...noted,quantity:Math.round((Number(prior.quantity)+Number(line.quantity))*1000)/1000,
+            notes:[...new Set([prior.notes,notes].filter(Boolean))].join('\n')}:noted);}
         await db.query('UPDATE food_production_records SET consumption_snapshot=$2::jsonb WHERE id=$1',[productionId,JSON.stringify([...merged.values()])]);
       }else{
         production=(await db.query(`INSERT INTO food_production_records

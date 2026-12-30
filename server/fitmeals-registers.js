@@ -3,10 +3,10 @@ import { readFile } from 'node:fs/promises';
 // Data operations for the separate FitMeals registers.
 // Team and recorder identifiers are supplied by the calling application.
 export async function listIngredients(pool,teamId,date) {
-  const {rows}=await pool.query(`SELECT i.id,i.name,i.source_unit,i.source_amount,i.source_quantity,i.source_cost,i.stock_quantity,i.stock_unit,
+  const {rows}=await pool.query(`SELECT i.id,COALESCE(si.display_name,i.name) AS name,i.source_unit,i.source_amount,i.source_quantity,i.source_cost,i.stock_quantity,i.stock_unit,
       COALESCE(u.entries,0)::int AS usage_entries,COALESCE(u.weight_kg,0) AS used_weight_kg,
       COALESCE(u.counts,'[]'::json) AS used_counts,COALESCE(m.measures,'[]'::json) AS used_measures
-    FROM ingredient_catalog i
+    FROM ingredient_catalog i LEFT JOIN stock_identities si ON si.id=i.stock_identity_id
     LEFT JOIN LATERAL (
       SELECT COUNT(*)::int AS entries,SUM(weight_kg) AS weight_kg,
         (SELECT json_agg(x) FROM (
@@ -38,8 +38,9 @@ export async function listKitchenSupplies(pool,teamId) {
 }
 
 export async function listKitchenIngredients(pool,teamId) {
-  const {rows}=await pool.query(`SELECT id,name,source_unit,stock_quantity,stock_unit FROM ingredient_catalog
-    WHERE team_id=$1 AND archived_at IS NULL ORDER BY lower(name),id`,[teamId]);
+  const {rows}=await pool.query(`SELECT i.id,COALESCE(si.display_name,i.name) AS name,i.source_unit,i.stock_quantity,i.stock_unit
+    FROM ingredient_catalog i LEFT JOIN stock_identities si ON si.id=i.stock_identity_id
+    WHERE i.team_id=$1 AND i.archived_at IS NULL ORDER BY lower(COALESCE(si.display_name,i.name)),i.id`,[teamId]);
   return rows;
 }
 

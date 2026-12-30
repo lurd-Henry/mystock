@@ -12,7 +12,7 @@ function mockPool({unit='kg',prior=null}={}) {
     async query(sql,args){
       queries.push({sql,args});
       if(sql.includes('FROM daily_purchases'))return {rows:prior?[prior]:[]};
-      if(sql.includes('SELECT id,special_id,item_name'))return {rows:[{id:'item'}]};
+      if(sql.includes('SELECT id,item_name AS name'))return {rows:[{...item,name:'Rice'}]};
       if(sql.includes('SELECT * FROM inventory_items'))return {rows:[{...item,unit}]};
       if(sql.includes('INSERT INTO inventory_transactions'))return {rows:[{id:'tx'}]};
       if(sql.includes('INSERT INTO daily_purchases'))return {rows:[{id:'purchase',transaction_id:'tx'}]};

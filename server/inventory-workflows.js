@@ -5,7 +5,7 @@ import { listKitchenIngredients } from "./fitmeals-registers.js";
 import { listBadStock, readIngredientDays } from "./ingredient-management.js";
 import { mealProductionData } from "./meal-production.js";
 import { deductionReport, reportRange } from './stock-reporting.js';
-import { destinations, purchaseMatches } from './purchase-matching.js';
+import { destinations, purchaseMatches, lockStockDestination } from './purchase-matching.js';
 
 export const normalizeName = value => String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -36,13 +36,13 @@ export function convertStockUnits(item, changes) {
   return result;
 }
 
-export async function lockInventoryName(client, team, name, excluding = null) {
-  const normalized = normalizeName(name);
-  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [team + ":" + normalized]);
-  const { rows } = await client.query(`SELECT id,special_id,item_name,category,unit,quantity,count_unit,count_quantity
-    FROM inventory_items WHERE team_id=$1 AND archived_at IS NULL AND lower(regexp_replace(trim(item_name),'[[:space:]]+',' ','g'))=$2
-    AND ($3::uuid IS NULL OR id<>$3) ORDER BY created_at LIMIT 1`, [team,normalized,excluding]);
-  return rows[0];
+export async function lockInventoryName(client, team, name, excluding = null, allowSuggested=false) {
+  await lockStockDestination(client,team,'main_inventory');
+  const result=await purchaseMatches(client,team,'main_inventory',name);
+  const matches=result.matches.filter(r=>r.id!==excluding);
+  if(result.type==='suggested'&&(excluding||allowSuggested)) return null;
+  if(matches.length>1)throw new Error('Multiple matching inventory records exist. Review duplicates before adding stock.');
+  return matches[0]?{...matches[0],item_name:matches[0].name,suggested:result.type==='suggested'}:null;
 }
 
 async function event(client, user, itemId, type, notes = null) {
@@ -90,7 +90,7 @@ const activityCTE = `WITH activity AS (
 
 export function createInventoryWorkflows({ pool, authenticate, allow }) {
   const router = Router();
-  router.get('/purchase-matches', authenticate, allow('inventory_supervisor'), async (req,res)=>{
+  router.get('/purchase-matches', authenticate, allow('inventory_supervisor','admin'), async (req,res)=>{
     const name=String(req.query.name||'').trim(),destination=req.query.destination;
     if(!destinations.includes(destination)||!name||name.length>150)return res.status(400).json({message:'Choose a destination and enter an item name.'});
     try {res.json(await purchaseMatches(pool,req.user.teamId,destination,name));}
