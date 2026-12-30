@@ -185,6 +185,10 @@ export async function setIngredientDailyUsage(pool,team,actor,id,input={}) {
 export async function recordBadStock(pool,team,actor,input={}) {
   const measure=stockMeasure(input.quantity,input.unit), reason=clean(input.reason);
   const required=input.resupplyRequired===true, returned=input.returnedQuantity==null||input.returnedQuantity===''?null:Number(input.returnedQuantity);
+  const actual=input.supplierReturnedQuantity===undefined?returned:
+    input.supplierReturnedQuantity==null||input.supplierReturnedQuantity===''?null:Number(input.supplierReturnedQuantity);
+  if(actual!=null&&(!Number.isFinite(actual)||actual<0||actual>measure.quantity||Math.abs(actual*1000-Math.round(actual*1000))>0.0001))
+    throw new Error('Supplier-returned quantity must be between zero and the original quantity.');
   const supplier=clean(input.supplierReference);
   if(returned!=null&&(!required||!Number.isFinite(returned)||returned<=0||returned>measure.quantity||Math.abs(returned*1000-Math.round(returned*1000))>0.0001)||supplier.length>250)
     throw new Error('Check the returned quantity and supplier reference.');
@@ -205,8 +209,8 @@ export async function recordBadStock(pool,team,actor,input={}) {
     }
     if(!name||name.length>150)throw new Error('Enter an item name of up to 150 characters.');
     return (await db.query(`INSERT INTO bad_stock_records(team_id,ingredient_id,item_name,quantity,unit,reason,status,recorded_by,request_id,
-      resupply_required,returned_quantity,supplier_reference) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
-      [team,id,name,measure.quantity,measure.unit,reason||null,status,actor,input.requestId,required,returned,supplier||null])).rows[0];
+      resupply_required,returned_quantity,supplier_reference,supplier_returned_quantity) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+      [team,id,name,measure.quantity,measure.unit,reason||null,status,actor,input.requestId,required,returned,supplier||null,actual])).rows[0];
   });
 }
 export async function processBadStock(pool,team,actor,id) {

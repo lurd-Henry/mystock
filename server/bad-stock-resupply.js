@@ -34,19 +34,23 @@ export async function lockResupply(db,team,id,value){
   if(quantity>summary.outstanding_quantity)throw new Error('Replacement exceeds the outstanding quantity. Record excess as an ordinary supply.');
   return {record,quantity};
 }
-export async function configureBadStock(pool,team,id,{required,returnedQuantity,supplierReference}){
+export async function configureBadStock(pool,team,id,{required,returnedQuantity,supplierReference,supplierReturnedQuantity}){
   if(typeof required!=='boolean')throw new Error('Choose whether resupply is required.');
   const db=await pool.connect();
   try{
     await db.query('BEGIN');
     const row=(await db.query('SELECT * FROM bad_stock_records WHERE id=$1 AND team_id=$2 FOR UPDATE',[id,team])).rows[0];
     if(!row)throw new Error('Bad-stock record not found.');
+    const actual=supplierReturnedQuantity===undefined?row.supplier_returned_quantity:
+      supplierReturnedQuantity==null||supplierReturnedQuantity===''?null:Number(supplierReturnedQuantity);
+    if(actual!=null&&(!Number.isFinite(Number(actual))||Number(actual)<0||Number(actual)>Number(row.quantity)||
+      Math.abs(Number(actual)*1000-Math.round(Number(actual)*1000))>0.0001))throw new Error('Check the supplier-returned quantity.');
     const qty=returnedQuantity==null||returnedQuantity===''?null:Number(returnedQuantity);
     if(qty!=null&&(!Number.isFinite(qty)||qty<=0||qty>Number(row.quantity)||Math.abs(qty*1000-Math.round(qty*1000))>0.0001))throw new Error('Returned quantity must be within the original quantity.');
     const received=Number((await db.query('SELECT COALESCE(SUM(quantity),0) AS total FROM bad_stock_resupplies WHERE bad_stock_id=$1 AND reversed_at IS NULL',[id])).rows[0].total);
     if(received&&(!required||Number(qty??row.quantity)<received))throw new Error('Existing replacements exceed the proposed requirement.');
     const ref=String(supplierReference||'').trim();if(ref.length>250)throw new Error('Supplier reference is too long.');
-    await db.query('UPDATE bad_stock_records SET resupply_required=$3,returned_quantity=$4,supplier_reference=$5 WHERE id=$1 AND team_id=$2',[id,team,required,qty,ref||null]);
+    await db.query('UPDATE bad_stock_records SET resupply_required=$3,returned_quantity=$4,supplier_reference=$5,supplier_returned_quantity=$6 WHERE id=$1 AND team_id=$2',[id,team,required,qty,ref||null,actual]);
     await db.query('COMMIT');return {ok:true};
   }catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}
 }

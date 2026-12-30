@@ -8,6 +8,7 @@
     "start": "node server.js",
     "dev": "nodemon server.js",
     "stock-email:daily": "node scripts/daily-stock-email.js",
+    "reports:email": "node scripts/operational-email.js",
     "test": "node --test"
   },
   "dependencies": {

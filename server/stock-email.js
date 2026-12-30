@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { listReconciledStock, stockLevel } from './stock-reconciliation.js';
 export { stockLevel } from './stock-reconciliation.js';
 export const listStockLevels=listReconciledStock;
+export async function stockEmailRecipients(db,team){
+  return (await db.query("SELECT email FROM users WHERE team_id=$1 AND role='inventory_supervisor' AND is_active=TRUE",[team])).rows;
+}
 
 export function restockItems(items,team){
   return items.filter(i=>i.team_id===team&&(i.report?!!i.report.label:stockLevel(i.quantity,i.threshold)!=='ok'))
@@ -43,7 +46,7 @@ export async function queueStockEmails(pool,baseUrl,{loadStock=listReconciledSto
       }
       const alerts=restockItems(items,team);
       if(changed&&alerts.length){
-        const recipients=(await db.query("SELECT email FROM users WHERE team_id=$1 AND role='inventory_supervisor' AND is_active=TRUE",[team])).rows;
+        const recipients=await stockEmailRecipients(db,team);
         const subject=`MyStock stock report · ${alerts.length} item${alerts.length===1?'':'s'} need attention`;
         const body=['MyStock consolidated stock report',...alerts.map(i=>
           i.report?`${i.report.label} · ${i.name} · Main Inventory ${i.report.main.quantity} ${i.unit} (${i.report.main.status}) · Kitchen Storage ${i.report.kitchen.quantity} ${i.unit} (${i.report.kitchen.status}) · Total ${i.quantity} ${i.unit} (${i.report.total.status})`:

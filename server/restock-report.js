@@ -1,5 +1,6 @@
 // Lightweight Excel workbook and email table for the same restock rows.
 const xml = value => String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+export { xml as emailEscape };
 const headers=['Urgency','Alert','Item','Category','Main Inventory','Main status','Main threshold','Kitchen Storage','Kitchen status','Kitchen threshold','Total available','Unit','Overall status','Overall threshold'];
 function row(item) {
   const r=item.report;
