@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import { FileSpreadsheet, Plus, X } from 'lucide-react';
 import { downloadPdf } from './report-downloads.js';
 import { downloadXlsx } from './xlsx-download.js';
 import { ReportActions } from './ReportActions.jsx';
 import { filterBadStock } from './bad-stock-filter.js';
+import { badStockHeadings, badStockWidths, badStockExportRows } from './bad-stock-export.js';
 import api from './api.js';
 import './fitmeals-registers.css';
 
@@ -162,10 +163,8 @@ export function BadStockRegister({loadSources,manage,loadBadStock,onResupply}) {
   const [from,setFrom]=useState(''),[to,setTo]=useState(''),[search,setSearch]=useState(''),[configure,setConfigure]=useState(null);
   const [history,setHistory]=useState(null);
   const {rows,loading,error:loadError}=useRows(loadBadStock,revision);
-  const headings=['Item','Original quantity','Unit','Returned quantity','Resupplied','Outstanding','Resupply status','Supplier reference','Reason','Recorded (WAT)'];
-  const exportRows=()=>rows.map(r=>[r.item_name,Number(r.quantity),r.unit,r.returned_quantity??'',Number(r.resupplied_quantity),Number(r.outstanding_quantity),r.resupply_status,r.supplier_reference||'',r.reason||'',
-    new Date(r.recorded_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'})]);
   const visible=filterBadStock(rows,from,to,search);
+  const exportName='bad-stock-'+(from||to||'all')+(from&&to&&from!==to?'-to-'+to:'');
   useEffect(()=>{let active=true;loadSources().then(r=>{if(active)setIngredients(r);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[loadSources,revision]);
   const selected=ingredients.find(i=>i.type+':'+i.id===id);
   function start(){setType('ingredient');setId('');setName('');setQuantity('');setUnit('kg');setReason('');setRequired(true);setReturned('');setActualReturned('');setSupplier('');setError('');setMessage('');requestId.current=crypto.randomUUID();setOpen(true);}
@@ -183,12 +182,20 @@ export function BadStockRegister({loadSources,manage,loadBadStock,onResupply}) {
   }catch(e){setError(e.message);}finally{setBusy(false);}}
   return <section className="fm-register content"><div className="page-title"><div><div className="kicker">STOCK MONITORING</div><h1>Bad / Spoilt Stocks</h1>
     <p>Record spoilage against the stock location where it occurred.</p></div><button className="primary" onClick={start}><Plus size={16}/> Record spoilage</button></div>
-    <ReportActions disabled={loading||!rows.length} onPdf={()=>downloadPdf('bad-stock',{title:'Bad / Spoilt Stocks',restaurant:'MyStock',period:'Recorded stock',headings,rows:exportRows()})}
-      onExcel={()=>downloadXlsx('all-bad-stock',headings,exportRows())} excelLabel="Download All Bad Stock"/>
+    <ReportActions disabled={loading||!visible.length} onPdf={()=>downloadPdf(exportName,{title:'Bad / Spoilt Stocks',restaurant:'MyStock',
+      period:(from||'Beginning')+' to '+(to||'Latest'),headings:badStockHeadings,rows:badStockExportRows(visible)})}/>
     <div className="report-fields"><label>From Date<input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
       <label>To Date<input type="date" min={from} value={to} onChange={e=>setTo(e.target.value)}/></label>
       <label>Search<input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>
+      <button type="button" className="secondary" onClick={()=>{const date=today();setFrom(date);setTo(date);}}>Today</button>
       <button className="secondary" onClick={()=>{setFrom('');setTo('');setSearch('');}}>Clear filters</button></div>
+    <div className="bad-stock-export">
+      <span>{visible.length} matching record{visible.length===1?'':'s'}</span>
+      <button type="button" className="bad-stock-excel" disabled={loading||!visible.length}
+        onClick={()=>downloadXlsx(exportName,badStockHeadings,badStockExportRows(visible,{excel:true}),{widths:badStockWidths})}>
+        <FileSpreadsheet size={17}/> Download filtered Excel
+      </button>
+    </div>
     <Feedback error={loadError||(!open?error:'')} message={message}/>
     {loading&&!rows.length?<p>Loading records…</p>:<div className="fm-table-wrap"><table><thead><tr><th>Item</th><th>Original</th><th>Returned to supplier</th><th>Resupplied</th><th>Outstanding</th><th>Reason</th><th>Resupply status</th><th>Recorded</th><th>Actions</th></tr></thead>
       <tbody>{visible.map(r=><tr key={r.id}><td><b>{r.item_name}</b><br/><small>{r.source_location||'Legacy record'}</small></td><td>{amount(r.quantity)} {r.unit}</td>

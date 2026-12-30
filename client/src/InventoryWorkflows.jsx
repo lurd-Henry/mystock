@@ -307,6 +307,41 @@ export function StockManagement({item,token,onClose,onChanged,initialMode='setti
     </form></ModalFrame>;
 }
 
+function ProteinClassificationReview({token,onChanged}){
+  const [data,setData]=useState(null),[error,setError]=useState(''),[revision,setRevision]=useState(0);
+  useEffect(()=>{
+    const controller=new AbortController();
+    api('/api/inventory/protein-classifications',{token,signal:controller.signal}).then(setData)
+      .catch(e=>{if(!controller.signal.aborted)setError(e.message);});
+    return()=>controller.abort();
+  },[token,revision]);
+  async function save(name,parent){
+    setError('');
+    try{
+      await api('/api/inventory/protein-classifications',{token,method:'POST',body:JSON.stringify({name,parent})});
+      setRevision(v=>v+1);onChanged();
+    }catch(e){setError(e.message);}
+  }
+  return <section className="workflow-panel"><h2>Protein classification review</h2>
+    <p>Parent categories are for reporting. Assigning one never changes product balances.</p>
+    {error&&<p role="alert" className="error">{error}</p>}
+    {!data?<p>Loading classifications.</p>:!data.products.length?<p>No products need review.</p>:
+      data.products.map(p=><ProteinReviewRow key={p.name+':'+p.status+':'+p.parent} product={p} categories={data.categories} save={save}/>)}
+  </section>;
+}
+function ProteinReviewRow({product,categories,save}){
+  const [parent,setParent]=useState(product.parent|| (product.status==='excluded'?'__exclude':''));
+  const [busy,setBusy]=useState(false);
+  return <form className="alert-history-row" onSubmit={async e=>{
+    e.preventDefault();setBusy(true);
+    try{await save(product.name,parent==='__exclude'?null:parent);}finally{setBusy(false);}
+  }}><span><b>{product.name}</b><small>{product.status==='review'?'Needs review':'Reviewed'}</small></span>
+    <select aria-label={'Protein category for '+product.name} value={parent} onChange={e=>setParent(e.target.value)} required>
+      <option value="">Choose category</option><option value="__exclude">Exclude from protein reports</option>
+      {categories.map(c=><option key={c}>{c}</option>)}
+    </select><button disabled={!parent||busy}>Save</button>
+  </form>;
+}
 export function StockAlerts({token,onManage}) {
   const [data,setData]=useState(null),[error,setError]=useState(''),[revision,setRevision]=useState(0);
   useEffect(()=>{
@@ -324,8 +359,12 @@ export function StockAlerts({token,onManage}) {
             <span key={label}><strong>{label}</strong> · {r.status==='Not Present'?'Not Present':n(r.quantity)+' '+i.alert_unit+' · '+r.status}
               {r.threshold!=null?' · Threshold '+n(r.threshold)+' '+i.alert_unit:''}</span>)}</span>:
           <small>Available {n(i.alert_quantity)} {i.alert_unit} · Threshold {n(i.alert_threshold)} {i.alert_unit}</small>}
+          {i.proteinSummary&&<small>{i.proteinSummary.category} category · {i.proteinSummary.status} · {
+            Object.entries(i.proteinSummary.totals).map(([unit,q])=>n(q)+' '+unit).join(' / ')}</small>}
+          {i.proteinClassification?.status==='review'&&<small>Protein classification needs review</small>}
           {i.unitDiscrepancy&&<small>Other units tracked separately</small>}</span>
         <em className={'alert-level '+i.level}>{i.report?.label||levelText[i.level]}</em></button>)}</div>}</section>
+    <ProteinClassificationReview token={token} onChanged={()=>setRevision(v=>v+1)}/>
     <section className="workflow-panel"><h2>Alert history</h2>{data&&(!data.history.length?<p>No alert changes recorded.</p>:<div className="activity-list">{data.history.map(a=>
       <div className="alert-history-row" key={a.id}><span><b>{a.item_name}</b><small>{new Date(a.created_at).toLocaleString()}</small></span><em className={'alert-level '+a.level}>{levelText[a.level]}</em></div>)}</div>)}</section>
   </div>;

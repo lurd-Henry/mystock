@@ -6,3 +6,38 @@
 .fm-table-wrap table { width:100%; border-collapse:collapse; text-align:left; }
 .fm-table-wrap th, .fm-table-wrap td { padding:12px; border-bottom:1px solid #e7e7ef; }
 .fm-table-wrap th { color:#575b72; font-size:12px; }
+.bad-stock-export {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+  margin:12px 0 16px;
+  padding:12px 14px;
+  border:1px solid #dce9e2;
+  border-radius:12px;
+  background:#f2f8f5;
+  color:#285b44;
+  font-size:13px;
+  font-weight:600;
+}
+.bad-stock-excel {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  min-height:40px;
+  padding:0 16px;
+  border:1px solid #17633f;
+  border-radius:9px;
+  background:#187347;
+  color:white;
+  font:inherit;
+  font-weight:700;
+  cursor:pointer;
+  box-shadow:0 2px 5px #17633f26;
+}
+.bad-stock-excel:hover:not(:disabled){background:#125a36}
+.bad-stock-excel:focus-visible{outline:3px solid #83bda0;outline-offset:2px}
+.bad-stock-excel:disabled{opacity:.55;cursor:not-allowed}
+@media(max-width:600px){.bad-stock-excel{width:100%}}
