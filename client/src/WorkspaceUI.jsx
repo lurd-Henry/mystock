@@ -37,7 +37,7 @@ export function StockIllustration({className=''}) {
   </svg>;
 }
 
-export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd, children, search, setSearch}) {
+export function Workspace({auth, items, stockAlerts, page, setPage, onLogout, onInvite, onAdd, children, search, setSearch}) {
   const supervisor = auth.user.role === 'inventory_supervisor';
   const admin = auth.user.role === 'admin';
   const [alerts, setAlerts] = useState(false);
@@ -78,7 +78,7 @@ export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   }, []);
-  const low = items.filter(x => x.stock_status === 'Low on Stock' || x.stock_status === 'Out of Stock');
+  const low = stockAlerts||items.filter(x => x.stock_status === 'Low on Stock' || x.stock_status === 'Out of Stock');
   const go = next => { setPage(next); setAlerts(false);setSidebarOpen(false); };
   const nav = [
     ['overview', 'Overview', LayoutGrid], ['inventory', 'All inventory', Package],
@@ -125,8 +125,8 @@ export function Workspace({auth, items, page, setPage, onLogout, onInvite, onAdd
   </div>;
 }
 
-export function Overview({auth, items, loading, onAdd, onInventory}) {
-  const low = items.filter(x => x.stock_status === 'Low on Stock' || x.stock_status === 'Out of Stock');
+export function Overview({auth, items, stockAlerts, loading, onAdd, onInventory, onAlerts}) {
+  const low = stockAlerts||items.filter(x => x.stock_status === 'Low on Stock' || x.stock_status === 'Out of Stock');
   const categories = useMemo(() => {
     const map = new Map();
     items.forEach(x => {const key = x.category || 'Uncategorized'; map.set(key, (map.get(key) || 0) + 1);});
@@ -148,7 +148,7 @@ export function Overview({auth, items, loading, onAdd, onInventory}) {
     <div className="overview-grid"><section className="overview-panel"><div className="panel-heading"><div><h2>Inventory by category</h2><p>Items tracked in each category</p></div><BarChart3 size={19}/></div>
       {categories.length ? <CategoryChart categories={categories.slice(0,8)} items={items}/> : <div className="overview-empty">{loading ? 'Loading inventory…' : 'Categories will appear when items are added.'}</div>}
     </section><section className="overview-panel"><div className="panel-heading"><div><h2>Needs attention</h2><p>Review before your next service</p></div><span className="alert-count">{low.length} alerts</span></div>
-      {low.length ? <div className="attention-list">{low.slice(0,6).map(x => <button key={x.id} onClick={onInventory}><span className={'metric-icon ' + (x.stock_status === 'Out of Stock' ? 'pink' : 'orange')}><TriangleAlert size={16}/></span><span><b>{x.item_name}</b><small>{x.category || 'Uncategorized'} · {Number(x.quantity)} {x.unit || 'kg'}</small></span><em className={x.stock_status === 'Out of Stock' ? 'out' : ''}>{x.stock_status}</em></button>)}</div> : <div className="overview-empty"><Check size={18}/> {loading ? 'Loading alerts…' : 'No items need attention.'}</div>}
+      {low.length ? <div className="attention-list">{low.slice(0,6).map(x => <button key={x.alert_key||x.id} onClick={onAlerts||onInventory}><span className={'metric-icon ' + (x.level==='out' ? 'pink' : 'orange')}><TriangleAlert size={16}/></span><span><b>{x.item_name}</b><small>{Number(x.alert_quantity??x.quantity)} {x.alert_unit||x.unit} · {(x.locations||[]).join(', ')||'No available stock'}</small></span><em className={x.level==='out' ? 'out' : ''}>{x.level==='out'?'Out of Stock':'Low on Stock'}</em></button>)}</div> : <div className="overview-empty"><Check size={18}/> {loading ? 'Loading alerts…' : 'No items need attention.'}</div>}
       <button className="panel-link" onClick={onInventory}>View all inventory <ArrowRight size={15}/></button>
     </section></div>
     <DashboardActivity token={auth.token} restaurant={auth.user.team_name||'MyStock'}/>

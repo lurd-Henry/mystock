@@ -110,7 +110,11 @@ function StaffRegister({onLogin}){
 function Dashboard({auth,onLogout}){
   const [items,setItems]=useState([]),[loading,setLoading]=useState(true),[dialog,setDialog]=useState(null),[toast,setToast]=useState(''),[error,setError]=useState(''),[page,setPage]=useState('overview'),[search,setSearch]=useState('');
   const supervisor=auth.user.role==='inventory_supervisor',admin=auth.user.role==='admin';
-  const load=useCallback(async()=>{try{setItems((await api('/api/inventory',{token:auth.token})).items)}catch(e){setError(e.message)}finally{setLoading(false)}},[auth.token]);
+  const [stockAlerts,setStockAlerts]=useState([]);
+  const load=useCallback(async()=>{try{
+    setItems((await api('/api/inventory',{token:auth.token})).items);
+    if(supervisor||admin)setStockAlerts((await api('/api/inventory/alerts',{token:auth.token})).current);
+  }catch(e){setError(e.message)}finally{setLoading(false)}},[auth.token,supervisor,admin]);
   const fitMeals=useCallback((action,date,extra={})=>api('/api/inventory',{token:auth.token,method:'POST',
     body:JSON.stringify({fitMealsAction:action,date,...extra})}),[auth.token]);
   const manage=useCallback((action,extra)=>fitMeals(action,undefined,extra),[fitMeals]);
@@ -120,8 +124,8 @@ function Dashboard({auth,onLogout}){
   const importFitMeals=useCallback(async()=>{const result=await fitMeals('import');await load();return result.counts;},[fitMeals,load]);
   useEffect(()=>{load()},[load]);
   async function submit(path,body){try{await api(path,{token:auth.token,method:path.endsWith('/location')||path.endsWith('/details')?'PATCH':'POST',body:JSON.stringify(body)})}catch(err){if(err.code==='DUPLICATE_DEDUCTION'){setDialog(null);setToast(err.message);setTimeout(()=>setToast(''),5000);return}throw err}setDialog(null);await load();setToast('Inventory updated');setTimeout(()=>setToast(''),3000)}
-  return <><Workspace auth={auth} items={items} page={page} setPage={setPage} onLogout={onLogout} onInvite={()=>setDialog({type:'invite'})} search={search} setSearch={setSearch}>
-    {page==='overview'?<Overview auth={auth} items={items} loading={loading} onAdd={()=>setDialog({type:'add'})} onInventory={()=>setPage('inventory')}/>:
+  return <><Workspace auth={auth} items={items} stockAlerts={stockAlerts} page={page} setPage={setPage} onLogout={onLogout} onInvite={()=>setDialog({type:'invite'})} search={search} setSearch={setSearch}>
+    {page==='overview'?<Overview auth={auth} items={items} stockAlerts={stockAlerts} loading={loading} onAdd={()=>setDialog({type:'add'})} onInventory={()=>setPage('inventory')} onAlerts={()=>setPage('alerts')}/>:
      page==='inventory'?<InventoryView auth={auth} items={items} loading={loading} search={search} setSearch={setSearch} onEdit={item=>setDialog({type:'edit',item})} onManage={(item,mode)=>setDialog({type:'manage',item,mode})} onAdd={()=>setDialog({type:'add'})} onReceive={item=>setDialog({type:'receive',item})} onWithdraw={item=>setDialog({type:'withdraw',item})}/>:
      page==='supply'?<DailySupply token={auth.token} canAdd={supervisor} onPosted={load}/>:
      page==='purchase'?<DailySupply token={auth.token} kind="purchase" canAdd={supervisor} onPosted={load}/>:

@@ -315,8 +315,8 @@ export function StockAlerts({token,onManage}) {
   return <div className="content workflow-page"><div className="page-title"><div><div className="kicker">INVENTORY MONITORING</div><h1>Stock alerts</h1><p>Review current stock warnings and changes in alert status.</p></div></div>
     {error&&<div className="error">{error}</div>}
     <section className="workflow-panel"><h2>Current alerts</h2>{!data?<p>Loading alerts…</p>:!data.current.length?<p>No active stock alerts.</p>:
-      <div className="activity-list">{data.current.map(i=><button key={i.alert_key} disabled={!onManage||!i.alert_key.startsWith('inventory:')} onClick={()=>onManage?.(i,()=>setRevision(v=>v+1))}>
-        <TriangleAlert size={17}/><span><b>{i.item_name}</b><small>Available {n(i.alert_quantity)} {i.alert_unit} · Threshold {n(i.alert_threshold)} {i.alert_unit}</small></span>
+      <div className="activity-list">{data.current.map(i=><button key={i.alert_key} disabled={!onManage||!i.team_id} onClick={()=>onManage?.(i,()=>setRevision(v=>v+1))}>
+        <TriangleAlert size={17}/><span><b>{i.item_name}</b><small>Available {n(i.alert_quantity)} {i.alert_unit} · Threshold {n(i.alert_threshold)} {i.alert_unit} · {(i.locations||[]).join(', ')||'No available stock'}{i.unitDiscrepancy?' · Other units tracked separately':''}</small></span>
         <em className={'alert-level '+i.level}>{levelText[i.level]}</em></button>)}</div>}</section>
     <section className="workflow-panel"><h2>Alert history</h2>{data&&(!data.history.length?<p>No alert changes recorded.</p>:<div className="activity-list">{data.history.map(a=>
       <div className="alert-history-row" key={a.id}><span><b>{a.item_name}</b><small>{new Date(a.created_at).toLocaleString()}</small></span><em className={'alert-level '+a.level}>{levelText[a.level]}</em></div>)}</div>)}</section>
