@@ -40,6 +40,11 @@ export function operationalEmail(frequency,module,period,snapshot){
       [r.stock_destination==='kitchen_ingredients'?'Kitchen Ingredients':'Main Inventory',r.supplier_name||r.vendor_name||'Not recorded',r.bad_stock_id?(r.reversed_at?'Reversed':'Yes'):'No',r.bad_stock_id||'-']),
       r.recorded_by_name||'Not recorded',time(r.entry_time)]);
   }
+  if(snapshot.rows.some(r=>r.proteinClassification?.parent||r.proteinClassification?.status==='review')){
+    headings.push('Protein category');
+    rows=rows.map((row,i)=>[...row,snapshot.rows[i].proteinClassification?.parent||
+      (snapshot.rows[i].proteinClassification?.status==='review'?'Needs review':'')]);
+  }
   const eventHead=['Item','Quantity','Action','Date / time','Recorded by','Bad-stock reference'];
   const eventRows=(snapshot.events||[]).map(r=>[r.item_name,fmt(Math.abs(Number(r.quantity)))+' '+r.unit,r.event_type,time(r.event_time),r.recorded_by_name||'Not recorded',r.bad_stock_id]);
   const cell='padding:9px 12px;border:1px solid #e2e8f0;text-align:left;vertical-align:top;';

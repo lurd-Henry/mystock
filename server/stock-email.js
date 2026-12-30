@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { listReconciledStock, stockLevel } from './stock-reconciliation.js';
+import { proteinSummariesForAlerts, proteinTotals } from './protein-classification.js';
 export { stockLevel } from './stock-reconciliation.js';
 export const listStockLevels=listReconciledStock;
 export async function stockEmailRecipients(db,team){
@@ -51,6 +52,10 @@ export async function queueStockEmails(pool,baseUrl,{loadStock=listReconciledSto
         const body=['MyStock consolidated stock report',...alerts.map(i=>
           i.report?`${i.report.label} · ${i.name} · Main Inventory ${i.report.main.quantity} ${i.unit} (${i.report.main.status}) · Kitchen Storage ${i.report.kitchen.quantity} ${i.unit} (${i.report.kitchen.status}) · Total ${i.quantity} ${i.unit} (${i.report.total.status})`:
           `${i.quantity<=0?'OUT OF STOCK':'LOW STOCK'} · ${i.name} · ${i.quantity} ${i.unit} · Threshold ${i.threshold??'not set'}`),
+          ...proteinSummariesForAlerts(alerts).flatMap(s=>[
+            s.category+' category | '+s.status+' | '+proteinTotals(s),
+            ...s.products.map(p=>'  '+p.name+' | '+p.measures.map(m=>m.quantity+' '+m.unit+' ('+
+              (m.status==='out'?'Out of Stock':m.status==='low'?'Low Stock':'In Stock')+')').join(' / '))]),
           `View inventory: ${baseUrl.replace(/\/$/,'')}/inventory`].join('\n');
         for(const recipient of recipients){
           await db.query(`INSERT INTO stock_email_outbox(id,team_id,recipient,subject,body,report_items,notification_kind)

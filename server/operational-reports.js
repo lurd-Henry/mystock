@@ -1,5 +1,6 @@
 import { measurement } from './stock-reconciliation.js';
 import { resupplySummary } from './bad-stock-resupply.js';
+import { classifyReportRows } from './protein-classification-store.js';
 
 const zone='Africa/Lagos';
 export function lagosClock(now=new Date()){
@@ -97,7 +98,7 @@ export async function loadOperationalData(db,team,module,{start,end}){
       ${supply?'':'LEFT JOIN ingredient_catalog g ON g.id=s.ingredient_id LEFT JOIN ingredient_catalog cg ON cg.id=g.merged_into_id LEFT JOIN stock_identities sg ON sg.id=g.stock_identity_id'}
       ${supply?'LEFT JOIN bad_stock_resupplies r ON r.daily_supply_id=s.id':''}
       WHERE s.team_id=$1 AND ${bounds('s.'+time)} ORDER BY s.${time},s.id`,args)).rows;
-    return {entries,events:supply?await events():[]};
+    return {entries:await classifyReportRows(db,team,entries),events:supply?await events():[]};
   }
   if(module!=='bad_stock')throw new Error('Unknown report module.');
   const entries=(await db.query(`SELECT b.*,COALESCE(si.display_name,sg.display_name,ci.item_name,cg.name,b.item_name) AS item_name,
@@ -111,5 +112,5 @@ export async function loadOperationalData(db,team,module,{start,end}){
       WHERE bad_stock_id=b.id AND created_at < LEAST(NOW(),(($3::date+1)::timestamp AT TIME ZONE 'Africa/Lagos'))
       AND (reversed_at IS NULL OR reversed_at >= LEAST(NOW(),(($3::date+1)::timestamp AT TIME ZONE 'Africa/Lagos')))) r ON TRUE
     WHERE b.team_id=$1 AND ${bounds('b.recorded_at')} ORDER BY b.recorded_at,b.id`,args)).rows;
-  return {entries,events:await events()};
+  return {entries:await classifyReportRows(db,team,entries),events:await events()};
 }

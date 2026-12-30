@@ -1,4 +1,5 @@
 import { readKitchenDays } from './kitchen-ledger.js';
+import { annotateProteinGroups, classifyProtein } from './protein-classification.js';
 
 // Quantities are compared only within compatible dimensions. Count containers
 // such as packs and pieces remain distinct unless a recorded conversion exists.
@@ -34,14 +35,15 @@ export async function listReconciledStock(pool,teamId=null,{materialize=true}={}
     WHERE i.archived_at IS NULL AND i.stock_unit IS NOT NULL AND ($1::uuid IS NULL OR i.team_id=$1)
     UNION ALL
     SELECT team_id,id::text,name,stock_unit,available_quantity,low_stock_threshold,'Kitchen supply','supply',NULL,0,NULL::text
-    FROM kitchen_supply_register WHERE archived_at IS NULL AND available_quantity IS NOT NULL AND ($1::uuid IS NULL OR team_id=$1)
+    FROM kitchen_supply_register WHERE available_quantity IS NOT NULL AND ($1::uuid IS NULL OR team_id=$1)
     UNION ALL
-    SELECT b.team_id,COALESCE(i.merged_into_id,b.item_id)::text,
+    SELECT b.team_id,CASE WHEN b.parent_batch_id IS NULL THEN COALESCE(i.merged_into_id,b.item_id)::text ELSE b.id::text END,
       CASE WHEN b.parent_batch_id IS NULL THEN COALESCE(si.display_name,c.item_name,b.item_name) ELSE b.item_name END,
       CASE WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight' THEN b.weight_unit ELSE b.count_unit END,
-      GREATEST(0,d.opening_portions+d.prepared_portions-d.used_portions),NULL,'Kitchen usage','kitchen',COALESCE(c.item_name,i.item_name),
+      GREATEST(0,d.opening_portions+d.prepared_portions-d.used_portions),NULL,'Kitchen usage','kitchen',
+      CASE WHEN b.parent_batch_id IS NULL THEN COALESCE(c.item_name,i.item_name) ELSE NULL::text END,
       CASE WHEN b.parent_batch_id IS NOT NULL THEN 0 WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight'
-        THEN b.weight ELSE b.item_count END,i.stock_identity_id::text
+        THEN b.weight ELSE b.item_count END,CASE WHEN b.parent_batch_id IS NULL THEN i.stock_identity_id::text ELSE NULL::text END
     FROM kitchen_usage_batches b JOIN inventory_items i ON i.id=b.item_id
     LEFT JOIN inventory_items c ON c.id=i.merged_into_id
     LEFT JOIN stock_identities si ON si.id=i.stock_identity_id
@@ -51,9 +53,10 @@ export async function listReconciledStock(pool,teamId=null,{materialize=true}={}
       AND b.received_date<=$2::date AND ($1::uuid IS NULL OR b.team_id=$1)
   `,[teamId,date]);
   const aliases=(await pool.query('SELECT team_id,alias,canonical_name FROM ingredient_aliases WHERE ($1::uuid IS NULL OR team_id=$1)',[teamId])).rows;
-  return reconcileStock(rows,aliases);
+  const classifications=(await pool.query('SELECT team_id,product_key,parent_category FROM stock_protein_classifications WHERE ($1::uuid IS NULL OR team_id=$1)',[teamId])).rows;
+  return reconcileStock(rows,aliases,classifications);
 }
-const preparations=new Set(['fresh','frozen','dried','marinated','portioned','chopped','grilled','smoked','cooked','raw','peeled','cleaned','boiled','diced','sliced']);
+const preparations=new Set(['fresh','frozen','dried','marinated','portioned','chopped','grilled','smoked','cooked','raw','peeled','cleaned','boiled','diced']);
 const cuts=new Set(['offcut','offcuts']);
 const plurals={crabs:'crab',prawns:'prawn',laps:'lap',chickens:'chicken',tomatoes:'tomato',potatoes:'potato',onions:'onion',
   eggs:'egg',carrots:'carrot',bananas:'banana',lemons:'lemon',limes:'lime',peppers:'pepper',mushrooms:'mushroom'};
@@ -112,20 +115,37 @@ export function locationReport(group){
 }
 // Each input represents one physical balance. sourceId links a kitchen batch
 // to its original inventory record. A name is only a fallback for whole names.
-export function reconcileStock(records,aliases=[]){
+export function reconcileStock(records,aliases=[],classifications=[]){
   const mapping=new Map(aliases.map(a=>[`${a.team_id}:${canonicalName(a.alias)}`,canonicalName(a.canonical_name)]));
   const canonical=(team,name)=>mapping.get(`${team}:${canonicalName(name)}`)||canonicalName(name);
   const inventory=new Map(),identities=new Map();
   const strictName=n=>canonicalName(n,{preservePreparation:true});
+  const approved=new Map(aliases.map(a=>[`${a.team_id}:${strictName(a.alias)}`,strictName(a.canonical_name)]));
   for(const r of records)if(r.identityId)identities.set(`${r.team_id}:${strictName(r.name)}`,'id:'+r.identityId);
-  const identity=r=>r.identityId?'id:'+r.identityId:
-    identities.get(`${r.team_id}:${strictName(r.name)}`)||canonical(r.team_id,r.name);
+  const identity=r=>{
+    if(r.identityId)return 'id:'+r.identityId;
+    const raw=strictName(r.name),resolved=approved.get(`${r.team_id}:${raw}`)||raw;
+    return identities.get(`${r.team_id}:${resolved}`)||
+      (resolved!==raw?resolved:classifyProtein(r.name,r.category).status!=='unclassified'?raw:canonical(r.team_id,r.name));
+  };
+  // Legacy kitchen rows without a source link may use a preparation prefix.
+  // Only resolve them when exactly one main-inventory product matches.
+  const preparedMatches=new Map();
+  for(const r of records)if(r.location==='inventory'){
+    const k=`${r.team_id}:${canonicalName(r.name)}`,matches=preparedMatches.get(k)||new Set();
+    matches.add(identity(r));preparedMatches.set(k,matches);
+  }
   for(const r of records)if(r.location==='inventory')inventory.set(`${r.team_id}:${r.sourceId}`,identity(r));
   const groups=new Map();
   for(const r of records){
     if(r.quantity==null||r.quantity===''||!Number.isFinite(Number(r.quantity))||!r.unit)continue;
     const [unit,factor]=measurement(r.unit);
-    const name=(r.location==='kitchen'&&inventory.get(`${r.team_id}:${r.sourceId}`))||identity(r);
+    const prepared=r.location==='kitchen'&&!r.identityId&&r.sourceName!==null&&
+      (preparations.has(String(r.name).trim().toLowerCase().split(/\s+/)[0])||
+        /\boffcuts?$/i.test(String(r.name).trim()))?
+      preparedMatches.get(`${r.team_id}:${canonicalName(r.name)}`):null;
+    const name=(r.location==='kitchen'&&inventory.get(`${r.team_id}:${r.sourceId}`))||
+      (prepared?.size===1?[...prepared][0]:identity(r));
     if(!name||!unit)continue;
     const key=JSON.stringify([r.team_id,name,unit]);
     let g=groups.get(key);
@@ -172,6 +192,6 @@ export function reconcileStock(records,aliases=[]){
       (a.threshold&&b.threshold?a.quantity/a.threshold-b.quantity/b.threshold:0))[0];
     chosen.set(key,{...best,measures});
   }
-  return [...chosen.values()].map(g=>({...g,item_key:g.item_key.slice(0,g.item_key.lastIndexOf(':')),
-    unitDiscrepancy:g.measures.length>1}));
+  return annotateProteinGroups([...chosen.values()].map(g=>({...g,item_key:g.item_key.slice(0,g.item_key.lastIndexOf(':')),
+    unitDiscrepancy:g.measures.length>1})),classifications);
 }

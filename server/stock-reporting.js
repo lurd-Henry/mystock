@@ -1,4 +1,5 @@
 import { registers } from './daily-stock-posting.js';
+import { classifyReportRows } from './protein-classification-store.js';
 
 export function reportDate(value) {
   if(value==null||value==='')return true;
@@ -41,12 +42,12 @@ export async function deductionReport(pool,team,{from,to},limit=null,offset=0) {
   const rows=(await pool.query(`SELECT t.id,t.created_at,t.item_name,t.quantity,t.count_quantity,
     t.unit,t.count_unit,t.notes,t.transaction_type,t.performed_by,t.received_by,t.reversed
     ${where} ORDER BY t.created_at DESC,t.id DESC${paging}`,limit==null?values:[...values,limit,offset])).rows;
-  return {rows,count};
+  return {rows:await classifyReportRows(pool,team,rows),count};
 }
 export async function dailyRegisterReport(pool,team,kind,{from,to},limit=null,offset=0) {
   if(!Object.hasOwn(registers,kind))throw new Error('Unknown register');
   const reg=registers[kind];
-  return (await pool.query(`SELECT s.*,COALESCE(si.display_name,${kind==='supply'?'NULL':'sg.display_name'},ci.item_name,${kind==='supply'?'NULL':'cg.name'},s.item_name) AS item_name,
+  const rows=(await pool.query(`SELECT s.*,COALESCE(si.display_name,${kind==='supply'?'NULL':'sg.display_name'},ci.item_name,${kind==='supply'?'NULL':'cg.name'},s.item_name) AS item_name,
     s.${reg.time} AS entry_time,u.full_name AS recorded_by_name
     ${kind==='supply'?',r.bad_stock_id,r.reversed_at':''}
     FROM ${reg.table} s LEFT JOIN users u ON u.id=s.recorded_by
@@ -58,4 +59,5 @@ export async function dailyRegisterReport(pool,team,kind,{from,to},limit=null,of
       AND ($3::date IS NULL OR s.${reg.date}<=$3::date)
     ORDER BY s.${reg.time} DESC,s.id DESC${limit==null?'':' LIMIT $4 OFFSET $5'}`,
     [team,from||null,to||null,...(limit==null?[]:[limit,offset])])).rows;
+  return classifyReportRows(pool,team,rows);
 }

@@ -1,3 +1,4 @@
+import { proteinSummariesForAlerts, proteinTotals } from './protein-classification.js';
 // Generate a paginated PDF attachment using the standard PDF fonts.
 export function restockPdf(items,generatedAt=new Date()) {
   const ascii=v=>String(v??'').normalize('NFKD').replace(/[^\x20-\x7e]/g,'?');
@@ -8,6 +9,11 @@ export function restockPdf(items,generatedAt=new Date()) {
       ' | '+i.quantity+' '+(i.unit||'')+' | Threshold: '+(i.threshold??'Not set');
     return ascii(line).match(/.{1,92}/g)||[''];
   });
+  for(const s of proteinSummariesForAlerts(items)){
+    lines.push('',...ascii(s.category+' category | '+s.status+' | '+proteinTotals(s)).match(/.{1,92}/g)||[]);
+    for(const p of s.products)for(const m of p.measures)
+      lines.push(...ascii(p.name+' | '+m.quantity+' '+m.unit+' | '+(m.status==='out'?'Out of Stock':m.status==='low'?'Low Stock':'In Stock')).match(/.{1,92}/g)||[]);
+  }
   if(!lines.length)lines.push('No low or out of stock items.');
   const pages=[];
   for(let i=0;i<lines.length;i+=42)pages.push(lines.slice(i,i+42));

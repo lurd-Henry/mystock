@@ -6,6 +6,7 @@ import { listBadStock, readIngredientDays } from "./ingredient-management.js";
 import { mealProductionData } from "./meal-production.js";
 import { deductionReport, reportRange } from './stock-reporting.js';
 import { destinations, purchaseMatches, lockStockDestination } from './purchase-matching.js';
+import { proteinReview, saveProteinClassification } from './protein-classification-store.js';
 
 export const normalizeName = value => String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -121,6 +122,16 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
       res.json({chefs:rows});
     } catch { res.status(500).json({message:"Could not load chefs."}); }
   });
+  router.get("/protein-classifications", authenticate, allow("inventory_supervisor","admin"), async (req,res) => {
+    try { res.json(await proteinReview(pool,req.user.teamId)); }
+    catch { res.status(500).json({message:"Could not load protein classifications."}); }
+  });
+  router.post("/protein-classifications", authenticate, allow("inventory_supervisor","admin"), async (req,res) => {
+    try {
+      await saveProteinClassification(pool,req.user.teamId,req.user.sub,req.body.name,req.body.parent);
+      res.json({ok:true});
+    } catch(error) { res.status(400).json({message:error.message}); }
+  });
   router.get("/alerts", authenticate, allow("inventory_supervisor","admin"), async (req,res) => {
     try {
       const [levels,inventory,history]=await Promise.all([
@@ -135,7 +146,8 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
         return {...(byId.get(id)||{}),id:id||i.item_key,alert_key:i.item_key,item_name:i.name,category:i.category,
           alert_quantity:i.quantity,alert_unit:i.unit,alert_threshold:i.threshold,
           locations:i.locations,unitDiscrepancy:i.unitDiscrepancy,
-          report:i.report,level:stockLevel(i.quantity,i.threshold)==='out'?'out':Number(i.quantity)<=Number(i.threshold)/2?'critical':'low'};
+          report:i.report,proteinClassification:i.proteinClassification,proteinSummary:i.proteinSummary,
+          level:stockLevel(i.quantity,i.threshold)==='out'?'out':Number(i.quantity)<=Number(i.threshold)/2?'critical':'low'};
       }).sort((a,b)=>['out','critical','low'].indexOf(a.level)-['out','critical','low'].indexOf(b.level)||a.item_name.localeCompare(b.item_name));
       res.json({current,history:history.rows});
     } catch {res.status(500).json({message:"Could not load stock alerts."});}

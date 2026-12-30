@@ -206,7 +206,8 @@ app.get("/api/inventory", authenticate, async (req, res) => {
           const group=byItem.get(row.id);
           if(!group)return row;
           const status=stockLevel(group.quantity,group.threshold);
-          return {...row,stock_status:status==='out'?'Out of Stock':status==='low'?'Low on Stock':'In Stock',
+          return {...row,proteinClassification:group.proteinClassification,proteinSummary:group.proteinSummary,
+            stock_status:status==='out'?'Out of Stock':status==='low'?'Low on Stock':'In Stock',
             reconciled_stock:{quantity:group.quantity,unit:group.unit,threshold:group.threshold,locations:group.locations}};
         })});
     } catch (error) {
