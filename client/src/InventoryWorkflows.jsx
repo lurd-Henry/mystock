@@ -97,7 +97,7 @@ export function SmartAdd({token,onClose,onSubmit}) {
       countUnit:match.count_unit||form.countUnit,requestId:requestId.current});}
     catch(err){setError(err.message);}finally{setBusy(false);}
   }
-  async function submit(e) {
+  async function submit(e,createNew=false) {
     e.preventDefault();setError('');setMatch(null);setBusy(true);
     const weight=Number(form.weight||0),count=Number(form.count||0);
     try {
@@ -106,9 +106,9 @@ export function SmartAdd({token,onClose,onSubmit}) {
       } else {
         const basis=weight&&count?form.basis:count?'count':'weight';
         await onSubmit('/api/inventory',{itemName:name,category:form.category,storageLocation:form.storageLocation,unit:form.unit,countUnit:form.countUnit,
-          quantity:weight,countQuantity:count,unitValue:basis==='weight'?Number(form.price||0):0,countUnitValue:basis==='count'?Number(form.price||0):0});
+          quantity:weight,countQuantity:count,createNew,unitValue:basis==='weight'?Number(form.price||0):0,countUnitValue:basis==='count'?Number(form.price||0):0});
       }
-    } catch(err){setError(err.message);if(err.code==='DUPLICATE_ITEM')setMatch(err.item);}
+    } catch(err){setError(err.message);if(['DUPLICATE_ITEM','SUGGESTED_ITEM'].includes(err.code))setMatch(err.item);}
     finally{setBusy(false);}
   }
   return <><ModalFrame title={selected?'Receive existing stock':'Create inventory item'} onClose={onClose}>
@@ -128,6 +128,7 @@ export function SmartAdd({token,onClose,onSubmit}) {
         {Number(form.weight)>0&&Number(form.count)>0&&<label>Price per<select value={form.basis} onChange={e=>update('basis',e.target.value)}><option value="weight">Weight unit</option><option value="count">Count unit</option></select></label>}</>}
       {error&&<div className="error">{error}</div>}
       {match&&<button type="button" className="secondary" disabled={busy} onClick={mergeMatch}>Add entered stock to {match.item_name}</button>}
+      {match?.suggested&&<button type="button" className="secondary" disabled={busy} onClick={()=>submit({preventDefault(){}},true)}>Confirm this is a different product</button>}
       <div className="dialog-actions"><button type="button" className="secondary" onClick={onClose}>Cancel</button>
         <button className="primary" disabled={busy}>{busy?'Saving…':selected?'Add stock':'Create item'}</button></div>
     </form>

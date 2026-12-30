@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { downloadCsv, downloadPdf } from './report-downloads.js';
 import { downloadXlsx } from './xlsx-download.js';
+import { productionNotes } from './kitchen-production-notes.js';
 
 export default function MealProduction({data,action,refresh,searchFilter=''}) {
   const [tab,setTab]=useState('history'),[mealId,setMeal]=useState(''),[chefId,setChef]=useState('');
@@ -46,7 +47,7 @@ export default function MealProduction({data,action,refresh,searchFilter=''}) {
     if(!request.current)request.current=crypto.randomUUID();
     try{
       const result=await action('mealProduction',{mealId,chefId,servings:Number(servings),notes,requestId:request.current,
-        lines:selected.map(l=>({kind:l.stock.kind,id:l.stock.id,quantity:Number(l.quantity),unit:l.unit,stockUnit:l.stock.unit}))});
+        lines:selected.map(l=>({kind:l.stock.kind,id:l.stock.id,quantity:Number(l.quantity),unit:l.unit,stockUnit:l.stock.unit,notes:l.notes||''}))});
       setMessage('Production recorded. Reference '+result.id);setLines([]);setServings('');setNotes('');
       setConfirm(false);setTab('history');setFilter('');setPeriod('daily');request.current='';await refresh();
     }catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}
@@ -69,7 +70,7 @@ export default function MealProduction({data,action,refresh,searchFilter=''}) {
   const headings=['Reference','Meal','Chef','Servings','Date','Ingredient','Category','Quantity','Unit','Notes'];
   const exportRows=history.flatMap(h=>(h.consumption_snapshot||[]).map(l=>[
     h.id,h.meal_name||h.recipe_snapshot?.food_name,h.chef_name,h.servings,
-    new Date(h.produced_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'}),l.name,l.category||'',l.quantity,l.unit,h.notes||''
+    new Date(h.produced_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'}),l.name,l.category||'',l.quantity,l.unit,productionNotes(h,l)
   ]));
   if(!data)return <p>Loading meal production.</p>;
   return <section className="kp-panel kp-production">
@@ -108,6 +109,8 @@ export default function MealProduction({data,action,refresh,searchFilter=''}) {
           value={l.quantity} disabled={confirm} onChange={e=>changeLine(i,{quantity:e.target.value})}/></label>
         <label>Measurement unit<select value={l.unit} disabled={confirm} onChange={e=>changeLine(i,{unit:e.target.value})}>
           {unitsFor(l.stock?.unit).map(u=><option key={u}>{u}</option>)}</select></label>
+        <label>Item notes (optional)<textarea maxLength={1000} value={l.notes||''} disabled={confirm}
+          onChange={e=>changeLine(i,{notes:e.target.value})}/></label>
         <button disabled={confirm} onClick={()=>setLines(old=>old.filter((_,j)=>i!==j))}>Remove Ingredient</button></div>)}
       <label>Notes (optional)<textarea value={notes} maxLength={1000} disabled={confirm} onChange={e=>setNotes(e.target.value)}/></label>
       {confirm?<div className="kp-panel"><h3>Confirm production</h3>

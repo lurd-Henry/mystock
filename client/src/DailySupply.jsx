@@ -68,19 +68,20 @@ function SupplyForm({token,onClose,onSaved,kind,resupplyId}) {
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [badRows,setBadRows]=useState([]),[badId,setBadId]=useState(resupplyId||'');
   const selectedBad=badRows.find(r=>r.id===badId);
-  const checked=match?.name===name.trim()&&match?.destination===destination;
+  const matchDestination=purchase?destination:'main_inventory';
+  const checked=match?.name===name.trim()&&match?.destination===matchDestination;
   useEffect(()=>{
-    if(!purchase||!destination||!name.trim()){setMatch(null);setChecking(false);return;}
+    if(!matchDestination||!name.trim()||(!purchase&&badId)){setMatch(null);setChecking(false);return;}
     const controller=new AbortController();setChecking(true);setMatch(null);setDecision('');setMatchError('');
     const timer=setTimeout(()=>{
-      const params=new URLSearchParams({destination,name:name.trim()});
+      const params=new URLSearchParams({destination:matchDestination,name:name.trim()});
       api('/api/inventory/purchase-matches?'+params,{token,signal:controller.signal})
         .then(data=>{if(!controller.signal.aborted)setMatch({...data,name:name.trim(),destination});})
         .catch(e=>{if(!controller.signal.aborted)setMatchError(e.message);})
         .finally(()=>{if(!controller.signal.aborted)setChecking(false);});
     },250);
     return()=>{clearTimeout(timer);controller.abort();};
-  },[purchase,token,destination,name]);
+  },[purchase,token,matchDestination,name,badId]);
   const needsDecision=checked&&['suggested','multiple'].includes(match.type);
   useEffect(()=>{if(purchase)return;api('/api/bad-stock',{token})
     .then(d=>setBadRows((d.rows||[]).filter(r=>r.resupply_required&&r.status!=='pending'&&Number(r.outstanding_quantity)>0)))
@@ -91,12 +92,14 @@ function SupplyForm({token,onClose,onSaved,kind,resupplyId}) {
     e.preventDefault();setError('');
     if (!count&&!weight&&!volume) {setError('Enter a count, weight, or volume.');return;}
     if(purchase&&(!destination||!checked||needsDecision&&!decision)){setError('Choose a destination and review the matching items first.');return;}
+    if(!purchase&&!badId&&(!checked||needsDecision&&!decision)){setError('Review the matching items before saving.');return;}
     setBusy(true);
     try {
       const priceBasis=weight&&count?basis:weight?'weight':'count';
       const result=await api(!purchase&&badId&&badId!=='choose'?'/api/bad-stock/'+badId+'/resupply':'/api/inventory',{token,method:'POST',body:JSON.stringify({
         dailyRegister:kind,itemName:name,count:count||null,countUnit:unit,weightKg:weight||null,volumeLitres:volume||null,requestId:requestId.current,
         category,storageLocation:location,...(!purchase&&badId?{badStockId:badId}:{}),
+        ...(!purchase&&needsDecision?(decision==='new'?{createNew:true}:{matchId:decision}):{}),
         ...(purchase?{unitPrice:price,priceBasis,destination,...(needsDecision?(decision==='new'?{createNew:true}:{matchId:decision}):{})}:{})
       })});
       onSaved(result.entry);
@@ -118,7 +121,7 @@ function SupplyForm({token,onClose,onSaved,kind,resupplyId}) {
             <option value="">Select destination</option><option value="main_inventory">Main Inventory</option>
             <option value="kitchen_ingredients">Kitchen Ingredients</option></select></label>}
         <label>Item name<input autoFocus required readOnly={!!selectedBad} maxLength={150} value={name} onChange={e=>setName(e.target.value)} placeholder="e.g. Tomatoes"/></label>
-        {purchase&&destination&&name.trim()&&<div className="purchase-match" aria-live="polite">
+        {matchDestination&&!badId&&name.trim()&&<div className="purchase-match" aria-live="polite">
           {checking?'Checking existing items…':matchError?<span className="error">{matchError}</span>:
             checked&&['exact','normalized'].includes(match.type)?<span>Existing match: <b>{match.matches[0].name}</b>. This purchase will be added to that record.
               {destination==='kitchen_ingredients'&&match.matches[0].unit?' Stock unit: '+match.matches[0].unit+'.':''}</span>:

@@ -4,6 +4,7 @@ import { downloadPdf } from './report-downloads.js';
 import { downloadXlsx } from './xlsx-download.js';
 import { ReportActions } from './ReportActions.jsx';
 import { filterBadStock } from './bad-stock-filter.js';
+import api from './api.js';
 import './fitmeals-registers.css';
 
 const units=['kg','g','litres','ml','pieces','pack','crate','carton','bag','bottle','box','tray','set','pair'];
@@ -34,12 +35,22 @@ function useRows(loader,revision) {
 function Feedback({error,message}) {
   return <>{error&&<p className="error" role="alert">{error}</p>}{message&&<p role="status">{message}</p>}</>;
 }
-export function ManagedIngredients({loadIngredients,manage,onImport}) {
+export function ManagedIngredients({loadIngredients,manage,onImport,token}) {
   const [date,setDate]=useState(today),[revision,setRevision]=useState(0),[search,setSearch]=useState('');
   const [dialog,setDialog]=useState(null),[name,setName]=useState(''),[quantity,setQuantity]=useState(''),[unit,setUnit]=useState('kg');
   const [reason,setReason]=useState(''),[message,setMessage]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [rows,setRows]=useState([]),[loading,setLoading]=useState(true);
   const [review,setReview]=useState(null);
+  const [matches,setMatches]=useState(null),[decision,setDecision]=useState(''),[checking,setChecking]=useState(false);
+  useEffect(()=>{
+    setMatches(null);setDecision('');
+    if(dialog?.type!=='add'||!name.trim()){setChecking(false);return;}
+    const controller=new AbortController();setChecking(true);
+    const timer=setTimeout(()=>api('/api/inventory/purchase-matches?'+new URLSearchParams({destination:'kitchen_ingredients',name:name.trim()}),
+      {token,signal:controller.signal}).then(r=>{if(!controller.signal.aborted)setMatches({...r,name:name.trim()});})
+      .catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setChecking(false);}),250);
+    return()=>{clearTimeout(timer);controller.abort();};
+  },[dialog?.type,name,token]);
   useEffect(()=>{
     let active=true;setLoading(true);
     const load=()=>loadIngredients(date).then(data=>{if(active){setRows(data);setError('');}})
@@ -55,7 +66,10 @@ export function ManagedIngredients({loadIngredients,manage,onImport}) {
       else if(dialog.type==='restock')await manage('ingredientRestock',{id:dialog.row.id,
         values:{quantity,unit,expectedQuantity:Number(dialog.row.stock_quantity)}});
       else {
-        const result=await manage('ingredientAdd',{values:{name,quantity,unit,ingredientId:dialog.row?.id}});
+        if(dialog.type==='add'&&(!matches||matches.name!==name.trim()||['multiple','suggested'].includes(matches.type)&&!decision))
+          throw new Error('Review the ingredient matches before saving.');
+        const result=await manage('ingredientAdd',{values:{name,quantity,unit,ingredientId:dialog.row?.id,
+          ...(decision==='new'?{createNew:true}:decision?{matchId:decision}:{})}});
         setMessage(result.merged?'Stock added to existing ingredient.':'Opening stock saved.');
       }
       if(dialog.type==='archive'||dialog.type==='restock')setMessage(dialog.type==='archive'?'Ingredient removed from active inventory.':'Stock added.');
@@ -94,6 +108,14 @@ export function ManagedIngredients({loadIngredients,manage,onImport}) {
       <form className="stack" onSubmit={submit}>{dialog.type==='archive'?<><p>Remove {dialog.row.name} from active inventory? Its history will remain.</p>
         <label>Reason (optional)<input maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)}/></label></>:
         <><label>Ingredient name<input required maxLength={150} readOnly={!!dialog.row} value={name} onChange={e=>setName(e.target.value)}/></label>
+          {dialog.type==='add'&&checking&&<small>Checking existing ingredients.</small>}
+          {dialog.type==='add'&&matches&&['suggested','multiple'].includes(matches.type)&&<fieldset>
+            <legend>Confirm the ingredient</legend>
+            {matches.matches.map(r=><label key={r.id}><input type="radio" name="ingredient-match" checked={decision===r.id}
+              onChange={()=>setDecision(r.id)}/> Use {r.name}</label>)}
+            {matches.type==='suggested'&&<label><input type="radio" name="ingredient-match" checked={decision==='new'}
+              onChange={()=>setDecision('new')}/> This is a different product</label>}
+          </fieldset>}
           <label>{dialog.type==='restock'?'Quantity to add':'Opening quantity'}<input required type="number" min={dialog.type==='restock'?'0.001':'0'} step="0.001" value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
           <label>Unit<Unit value={unit} onChange={setUnit} disabled={dialog.type==='restock'}/></label></>}
         <Feedback error={error}/><div className="dialog-actions"><button type="button" className="secondary" onClick={()=>setDialog(null)}>Cancel</button>

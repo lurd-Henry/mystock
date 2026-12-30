@@ -11,6 +11,7 @@ import DailySupply from './DailySupply.jsx';
 import KitchenPortal from './KitchenPortal.jsx';
 import { ManagedIngredients, ManagedSupplies, BadStockRegister } from './IngredientOperations.jsx';
 import AdminReports from './AdminReports.jsx';
+import StockIdentityReview from './StockIdentityReview.jsx';
 
 const roleNames = { admin: 'Administrator', inventory_supervisor: 'Supervisor', chef: 'Chef', hostess: 'Hostess' };
 const isUsageTracked = item => !['stationery','stationary','cutlery','cutleries','tissue','tissues','cleaningmaterial','cleaningmaterials'].includes(String(item.category||'').toLowerCase().replace(/[^a-z]/g,''));
@@ -137,10 +138,11 @@ function Dashboard({auth,onLogout}){
      page==='inventory'?<InventoryView auth={auth} items={items} loading={loading} search={search} setSearch={setSearch} onEdit={item=>setDialog({type:'edit',item})} onManage={(item,mode)=>setDialog({type:'manage',item,mode})} onAdd={()=>setDialog({type:'add'})} onReceive={item=>setDialog({type:'receive',item})} onWithdraw={item=>setDialog({type:'withdraw',item})}/>:
      page==='supply'?<DailySupply token={auth.token} canAdd={supervisor||(admin&&!!resupplyId)} canExport={supervisor||admin} onPosted={load} resupplyId={resupplyId} clearResupply={()=>setResupplyId(null)}/>:
      page==='purchase'?<DailySupply token={auth.token} kind="purchase" canAdd={supervisor} canExport={supervisor||admin} onPosted={load}/>:
-     page==='ingredients'?<ManagedIngredients loadIngredients={loadIngredients} manage={manage} onImport={importFitMeals}/>:
+     page==='ingredients'?<ManagedIngredients loadIngredients={loadIngredients} manage={manage} onImport={importFitMeals} token={auth.token}/>:
      page==='kitchenSupplies'?<ManagedSupplies loadSupplies={loadSupplies} manage={manage}/>:
      page==='badStock'?<BadStockRegister loadSources={loadBadStockSources} manage={manage} loadBadStock={loadBadStock} onResupply={id=>{setResupplyId(id);setPage('supply');}}/>:
      page==='adminReports'?<AdminReports token={auth.token}/>:
+     page==='identityReview'?<StockIdentityReview token={auth.token}/>:
      page==='deduct'?<SupervisorDeduction token={auth.token} onDone={load}/>:
      page==='activity'?<DailyActivity token={auth.token} role={auth.user.role} items={items} onChanged={load}/>:
      page==='alerts'?<StockAlerts token={auth.token} onManage={supervisor?(item,refresh)=>setDialog({type:'manage',item,refresh}):null}/>:
