@@ -136,6 +136,7 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock,onResupply
   const [error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
   const [ingredients,setIngredients]=useState([]),requestId=useRef('');
   const [required,setRequired]=useState(true),[returned,setReturned]=useState(''),[supplier,setSupplier]=useState('');
+  const [actualReturned,setActualReturned]=useState('');
   const [from,setFrom]=useState(''),[to,setTo]=useState(''),[search,setSearch]=useState(''),[configure,setConfigure]=useState(null);
   const [history,setHistory]=useState(null);
   const {rows,loading,error:loadError}=useRows(loadBadStock,revision);
@@ -145,17 +146,17 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock,onResupply
   const visible=filterBadStock(rows,from,to,search);
   useEffect(()=>{let active=true;loadIngredients(today()).then(r=>{if(active)setIngredients(r);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[loadIngredients,revision]);
   const selected=ingredients.find(i=>i.id===id);
-  function start(){setType('ingredient');setId('');setName('');setQuantity('');setUnit('kg');setReason('');setRequired(true);setReturned('');setSupplier('');setError('');setMessage('');requestId.current=crypto.randomUUID();setOpen(true);}
+  function start(){setType('ingredient');setId('');setName('');setQuantity('');setUnit('kg');setReason('');setRequired(true);setReturned('');setActualReturned('');setSupplier('');setError('');setMessage('');requestId.current=crypto.randomUUID();setOpen(true);}
   async function submit(e){
     e.preventDefault();setBusy(true);setError('');
     try{await manage('badStockAdd',{values:{ingredientId:type==='ingredient'?id:null,name:type==='other'?name:null,
-      quantity,unit:type==='ingredient'?selected?.stock_unit:unit,reason,resupplyRequired:required,returnedQuantity:required?returned:null,supplierReference:supplier,requestId:requestId.current}});
+      quantity,unit:type==='ingredient'?selected?.stock_unit:unit,reason,resupplyRequired:required,returnedQuantity:required?returned:null,supplierReturnedQuantity:actualReturned,supplierReference:supplier,requestId:requestId.current}});
       setOpen(false);setMessage(type==='ingredient'?'Spoilage recorded for chef processing.':'Spoilage recorded.');setRevision(v=>v+1);
     }catch(e){setError(e.message);}finally{setBusy(false);}
   }
-  function beginConfig(r){setConfigure(r);setRequired(r.resupply_required);setReturned(r.returned_quantity??'');setSupplier(r.supplier_reference||'');setError('');}
+  function beginConfig(r){setConfigure(r);setRequired(r.resupply_required);setReturned(r.returned_quantity??'');setActualReturned(r.supplier_returned_quantity??'');setSupplier(r.supplier_reference||'');setError('');}
   async function saveConfig(e){e.preventDefault();setBusy(true);try{
-    await manage('badStockConfigure',{id:configure.id,values:{required,returnedQuantity:required?returned:null,supplierReference:supplier}});
+    await manage('badStockConfigure',{id:configure.id,values:{required,returnedQuantity:required?returned:null,supplierReturnedQuantity:actualReturned,supplierReference:supplier}});
     setConfigure(null);setRevision(v=>v+1);setMessage('Resupply settings saved.');
   }catch(e){setError(e.message);}finally{setBusy(false);}}
   return <section className="fm-register content"><div className="page-title"><div><div className="kicker">STOCK MONITORING</div><h1>Bad / Spoilt Stocks</h1>
@@ -167,14 +168,16 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock,onResupply
       <label>Search<input type="search" value={search} onChange={e=>setSearch(e.target.value)}/></label>
       <button className="secondary" onClick={()=>{setFrom('');setTo('');setSearch('');}}>Clear filters</button></div>
     <Feedback error={loadError||(!open?error:'')} message={message}/>
-    {loading&&!rows.length?<p>Loading records…</p>:<div className="fm-table-wrap"><table><thead><tr><th>Item</th><th>Original</th><th>Resupplied</th><th>Outstanding</th><th>Reason</th><th>Resupply status</th><th>Recorded</th><th>Actions</th></tr></thead>
-      <tbody>{visible.map(r=><tr key={r.id}><td><b>{r.item_name}</b></td><td>{amount(r.quantity)} {r.unit}</td><td>{amount(r.resupplied_quantity)} {r.unit}</td>
+    {loading&&!rows.length?<p>Loading records…</p>:<div className="fm-table-wrap"><table><thead><tr><th>Item</th><th>Original</th><th>Returned to supplier</th><th>Resupplied</th><th>Outstanding</th><th>Reason</th><th>Resupply status</th><th>Recorded</th><th>Actions</th></tr></thead>
+      <tbody>{visible.map(r=><tr key={r.id}><td><b>{r.item_name}</b></td><td>{amount(r.quantity)} {r.unit}</td>
+        <td>{r.supplier_returned_quantity==null?'Not recorded':amount(r.supplier_returned_quantity)+' '+r.unit}</td><td>{amount(r.resupplied_quantity)} {r.unit}</td>
         <td>{amount(r.outstanding_quantity)} {r.unit}</td><td>{r.reason||'—'}</td><td><span className="kp-tag">{r.resupply_status}</span></td>
         <td>{new Date(r.recorded_at).toLocaleString('en-GB',{timeZone:'Africa/Lagos'})} WAT</td><td>
           <button className="secondary report-small-action" disabled={r.status==='pending'||r.resupply_status==='Fully Resupplied'} onClick={()=>r.resupply_required?onResupply(r.id):beginConfig(r)}>Resupply</button>
           <button className="secondary report-small-action" onClick={async()=>{try{setHistory({name:r.item_name,rows:(await manage('badStockHistory',{id:r.id})).rows});}catch(e){setError(e.message);}}}>History</button>
           <button className="secondary report-small-action" onClick={()=>beginConfig(r)}>Settings</button></td></tr>)}</tbody></table>{!visible.length&&<p>No matching spoilage records.</p>}</div>}
     {configure&&<Dialog title={'Resupply settings · '+configure.item_name} onClose={()=>setConfigure(null)}><form className="stack" onSubmit={saveConfig}>
+      <label>Quantity actually returned to supplier ({configure.unit}) <small>Optional, 0 if none</small><input type="number" min="0" max={configure.quantity} step="0.001" value={actualReturned} onChange={e=>setActualReturned(e.target.value)}/></label>
       <label><input type="checkbox" checked={required} onChange={e=>setRequired(e.target.checked)}/> Resupply Required?</label>
       {required&&<><label>Quantity returned for replacement ({configure.unit})<input type="number" min="0.001" max={configure.quantity} step="0.001" value={returned} onChange={e=>setReturned(e.target.value)} placeholder="Original quantity if blank"/></label>
         <label>Supplier or reference<input maxLength={250} value={supplier} onChange={e=>setSupplier(e.target.value)}/></label></>}
@@ -191,6 +194,7 @@ export function BadStockRegister({loadIngredients,manage,loadBadStock,onResupply
         max={type==='ingredient'&&selected?selected.stock_quantity:undefined} value={quantity} onChange={e=>setQuantity(e.target.value)}/></label>
       {type==='other'&&<label>Unit<Unit value={unit} onChange={setUnit}/></label>}
       <label>Reason (optional)<input maxLength={1000} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+      <label>Quantity actually returned to supplier <small>Optional, 0 if none</small><input type="number" min="0" max={quantity||undefined} step="0.001" value={actualReturned} onChange={e=>setActualReturned(e.target.value)}/></label>
       <label><input type="checkbox" checked={required} onChange={e=>setRequired(e.target.checked)}/> Resupply Required?</label>
       {required&&<><label>Quantity returned for replacement (optional)<input type="number" min="0.001" max={quantity||undefined} step="0.001" value={returned} onChange={e=>setReturned(e.target.value)} placeholder="Original quantity if blank"/></label>
         <label>Supplier or reference (optional)<input maxLength={250} value={supplier} onChange={e=>setSupplier(e.target.value)}/></label></>}
