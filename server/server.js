@@ -14,6 +14,7 @@ import { listIngredients, listKitchenSupplies, listKitchenIngredients, importFit
 import { readKitchenDays, updateKitchenDay, recordReceivedUsage, splitKitchenStock } from "./kitchen-ledger.js";
 import { addIngredient, archiveIngredient, deductIngredient, recordBadStock, processBadStock, listBadStock, adjustKitchenSupply, setIngredientDailyUsage, restockIngredient } from "./ingredient-management.js";
 import { addMeal, recordMealProduction } from "./meal-production.js";
+import { listReconciledStock, stockLevel } from './stock-reconciliation.js';
 
 import pool from "./config/db.js";
 
@@ -165,7 +166,15 @@ app.get("/api/inventory", authenticate, async (req, res) => {
           FROM inventory_items
           WHERE inventory_items.team_id=$1 AND inventory_items.archived_at IS NULL
           ORDER BY lower(COALESCE(inventory_items.category,'Uncategorized')), lower(inventory_items.item_name)`, [req.user.teamId]);
-        res.json({ items: rows });
+        const levels=await listReconciledStock(pool,req.user.teamId);
+        const byItem=new Map(levels.flatMap(level=>(level.inventoryIds||[]).map(id=>[id,level])));
+        res.json({items:rows.map(row=>{
+          const group=byItem.get(row.id);
+          if(!group)return row;
+          const status=stockLevel(group.quantity,group.threshold);
+          return {...row,stock_status:status==='out'?'Out of Stock':status==='low'?'Low on Stock':'In Stock',
+            reconciled_stock:{quantity:group.quantity,unit:group.unit,threshold:group.threshold,locations:group.locations}};
+        })});
     } catch (error) {
         console.error("Could not load inventory:", { code: error.code, message: error.message });
         if (error.code === "42703" || error.code === "42P01") return res.status(503).json({ message: "The inventory database is missing columns or tables required by this app. Apply pending migrations 001-006 in order in Neon, then reload." });

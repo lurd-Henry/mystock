@@ -1,0 +1,116 @@
+import { readKitchenDays } from './kitchen-ledger.js';
+
+// Quantities are compared only within compatible dimensions. Count containers
+// such as packs and pieces remain distinct unless a recorded conversion exists.
+const units={kg:['kg',1],g:['kg',0.001],litre:['litres',1],litres:['litres',1],l:['litres',1],ml:['litres',0.001],
+  piece:['pieces',1],pieces:['pieces',1],pc:['pieces',1],pcs:['pieces',1]};
+export function measurement(unit){
+  const raw=String(unit||'').trim().toLowerCase();
+  return units[raw]||[raw.replace(/s$/,''),1];
+}
+
+export async function listReconciledStock(pool,teamId=null,{materialize=true}={}){
+  const teams=(await pool.query('SELECT id FROM teams WHERE ($1::uuid IS NULL OR id=$1)',[teamId])).rows;
+  const dateParts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Lagos',year:'numeric',month:'2-digit',day:'2-digit'})
+    .formatToParts(new Date()).map(p=>[p.type,p.value]));
+  const date=`${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+  if(materialize)for(const team of teams)await readKitchenDays(pool,team.id,date,date);
+  const {rows}=await pool.query(`
+    SELECT team_id,id::text AS "sourceId",item_name AS name,unit,CASE WHEN physically_unavailable THEN 0 ELSE quantity END AS quantity,minimum_stock AS threshold,
+      category,'inventory' AS location,NULL::text AS "sourceName",0::numeric AS baseline
+    FROM inventory_items WHERE archived_at IS NULL AND unit IS NOT NULL
+      AND (quantity>0 OR minimum_stock>0 OR initial_weight>0) AND ($1::uuid IS NULL OR team_id=$1)
+    UNION ALL
+    SELECT team_id,id::text,item_name,count_unit,CASE WHEN physically_unavailable THEN 0 ELSE count_quantity END,minimum_count_quantity,category,'inventory',NULL,0
+    FROM inventory_items WHERE archived_at IS NULL AND count_unit IS NOT NULL
+      AND (count_quantity>0 OR minimum_count_quantity>0 OR initial_count>0) AND ($1::uuid IS NULL OR team_id=$1)
+    UNION ALL
+    SELECT i.team_id,i.id::text,i.name,i.stock_unit,i.stock_quantity,COALESCE(i.low_stock_threshold,(
+      SELECT m.new_quantity/2 FROM ingredient_stock_movements m WHERE m.ingredient_id=i.id
+      AND m.action IN ('opening','restock') ORDER BY m.created_at DESC LIMIT 1)),
+      'Kitchen ingredient','ingredient',NULL,0 FROM ingredient_catalog i
+    WHERE i.archived_at IS NULL AND i.stock_unit IS NOT NULL AND ($1::uuid IS NULL OR i.team_id=$1)
+    UNION ALL
+    SELECT team_id,id::text,name,stock_unit,available_quantity,low_stock_threshold,'Kitchen supply','supply',NULL,0
+    FROM kitchen_supply_register WHERE archived_at IS NULL AND available_quantity IS NOT NULL AND ($1::uuid IS NULL OR team_id=$1)
+    UNION ALL
+    SELECT b.team_id,b.item_id::text,b.item_name,
+      CASE WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight' THEN b.weight_unit ELSE b.count_unit END,
+      GREATEST(0,d.opening_portions+d.prepared_portions-d.used_portions),NULL,'Kitchen usage','kitchen',i.item_name,
+      CASE WHEN b.parent_batch_id IS NOT NULL THEN 0 WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight'
+        THEN b.weight ELSE b.item_count END
+    FROM kitchen_usage_batches b JOIN inventory_items i ON i.id=b.item_id AND i.archived_at IS NULL
+    JOIN LATERAL (SELECT * FROM kitchen_usage_days d WHERE d.batch_id=b.id AND d.usage_date<=$2::date
+      ORDER BY d.usage_date DESC LIMIT 1) d ON TRUE
+    WHERE b.received_date<=$2::date AND ($1::uuid IS NULL OR b.team_id=$1)
+  `,[teamId,date]);
+  return reconcileStock(rows);
+}
+const preparations=new Set(['fresh','frozen','marinated','portioned','grilled','cooked','raw','peeled','cleaned','boiled','diced','sliced']);
+const plurals={prawns:'prawn',laps:'lap',chickens:'chicken',tomatoes:'tomato',potatoes:'potato',onions:'onion',
+  eggs:'egg',carrots:'carrot',bananas:'banana',lemons:'lemon',limes:'lime',peppers:'pepper',mushrooms:'mushroom'};
+export function canonicalName(value){
+  const words=String(value||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(/\s+/).filter(Boolean);
+  while(words.length>1&&preparations.has(words[0]))words.shift();
+  const last=words.length-1;
+  if(last>=0){const w=words[last];words[last]=plurals[w]||
+    (w.length>4&&w.endsWith('s')&&!/(ss|us|is)$/.test(w)?w.slice(0,-1):w);}
+  return words.join(' ');
+}
+export function stockLevel(quantity,threshold){
+  if(quantity==null||quantity===''||!Number.isFinite(Number(quantity)))return 'ok';
+  if(Number(quantity)<=0)return 'out';
+  return Number(threshold)>0&&Number(quantity)<=Number(threshold)?'low':'ok';
+}
+// Each input represents one physical balance. sourceId links a kitchen batch
+// to its original inventory record. A name is only a fallback for whole names.
+export function reconcileStock(records){
+  const inventory=new Map();
+  for(const r of records)if(r.location==='inventory')inventory.set(`${r.team_id}:${r.sourceId}`,canonicalName(r.name));
+  const groups=new Map();
+  for(const r of records){
+    if(r.quantity==null||r.quantity===''||!Number.isFinite(Number(r.quantity))||!r.unit)continue;
+    const [unit,factor]=measurement(r.unit);
+    const name=(r.location==='kitchen'&&(inventory.get(`${r.team_id}:${r.sourceId}`)||canonicalName(r.sourceName)))||canonicalName(r.name);
+    if(!name||!unit)continue;
+    const key=JSON.stringify([r.team_id,name,unit]);
+    let g=groups.get(key);
+    if(!g){g={team_id:r.team_id,item_key:`group:${name}:${unit}`,name:r.name,unit,quantity:0,inventoryQuantity:0,kitchenQuantity:0,
+      threshold:null,thresholdPriority:-1,kitchenBaseline:0,category:r.category||'',inventoryIds:[],locations:[]};groups.set(key,g);}
+    const q=Number(r.quantity)*factor;
+    if(q<0)continue;
+    g.quantity+=q;
+    if(r.location==='inventory'){g.inventoryQuantity+=q;if(!g.inventoryIds.includes(r.sourceId))g.inventoryIds.push(r.sourceId);g.name=r.name;}
+    else g.kitchenQuantity+=q;
+    if(r.location==='kitchen')g.kitchenBaseline+=Number(r.baseline||0)*factor;
+    // Prefer the configured main inventory threshold, then the ingredient
+    // catalogue threshold, then a kitchen baseline. Never sum thresholds.
+    const priority=r.location==='inventory'?3:r.location==='ingredient'?2:1;
+    if(r.location!=='kitchen'&&r.threshold!=null&&Number(r.threshold)>0&&(priority>g.thresholdPriority||
+      priority===g.thresholdPriority&&Number(r.threshold)*factor>g.threshold)){
+      g.threshold=Number(r.threshold)*factor;g.thresholdPriority=priority;
+    }
+    if(r.location==='ingredient')g.ingredientQuantity=(g.ingredientQuantity||0)+q;
+  }
+  const rank={out:2,low:1,ok:0};
+  const chosen=new Map();
+  for(const g of groups.values()){
+    if(g.threshold==null&&g.kitchenBaseline>0)g.threshold=g.kitchenBaseline/4;
+    for(const field of ['quantity','inventoryQuantity','kitchenQuantity'])g[field]=Math.round(g[field]*1e6)/1e6;
+    g.locations=[...(g.inventoryQuantity>0?['Main Inventory']:[]),...(g.kitchenQuantity>0?['Kitchen Storage']:[])];
+    g.level=stockLevel(g.quantity,g.threshold);
+    // An item with incompatible measures is reported once, using the most
+    // urgent measure. Its other measures remain available for review.
+    const key=JSON.stringify([g.team_id,g.item_key.split(':').slice(1,-1).join(':')]);
+    const prior=chosen.get(key);
+    if(!prior){chosen.set(key,{...g,measures:[g]});continue;}
+    const measures=[...prior.measures,g];
+    const eligible=measures.filter(m=>m.quantity>0);
+    const options=eligible.length?eligible:measures;
+    const best=[...options].sort((a,b)=>rank[b.level]-rank[a.level]||
+      (a.threshold&&b.threshold?a.quantity/a.threshold-b.quantity/b.threshold:0))[0];
+    chosen.set(key,{...best,measures});
+  }
+  return [...chosen.values()].map(g=>({...g,item_key:g.item_key.slice(0,g.item_key.lastIndexOf(':')),
+    unitDiscrepancy:g.measures.length>1}));
+}

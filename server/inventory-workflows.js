@@ -108,16 +108,17 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
   router.get("/alerts", authenticate, allow("inventory_supervisor","admin"), async (req,res) => {
     try {
       const [levels,inventory,history]=await Promise.all([
-        listStockLevels(pool),
+        listStockLevels(pool,req.user.teamId),
         pool.query(`SELECT * FROM inventory_items WHERE team_id=$1 AND archived_at IS NULL`,[req.user.teamId]),
-        pool.query(`SELECT a.*,i.item_name FROM inventory_stock_alerts a JOIN inventory_items i ON i.id=a.item_id
-          WHERE a.team_id=$1 ORDER BY a.created_at DESC LIMIT 100`,[req.user.teamId])
+        pool.query(`SELECT id,item_key,item_name,level,created_at FROM stock_reconciliation_events
+          WHERE team_id=$1 ORDER BY created_at DESC LIMIT 100`,[req.user.teamId])
       ]);
       const byId=new Map(inventory.rows.map(i=>[i.id,i]));
       const current=levels.filter(i=>i.team_id===req.user.teamId&&stockLevel(i.quantity,i.threshold)!=='ok').map(i=>{
-        const id=i.item_key.startsWith('inventory:')?i.item_key.slice(10):null;
+        const id=i.inventoryIds?.[0]||null;
         return {...(byId.get(id)||{}),id:id||i.item_key,alert_key:i.item_key,item_name:i.name,category:i.category,
           alert_quantity:i.quantity,alert_unit:i.unit,alert_threshold:i.threshold,
+          locations:i.locations,unitDiscrepancy:i.unitDiscrepancy,
           level:stockLevel(i.quantity,i.threshold)==='out'?'out':Number(i.quantity)<=Number(i.threshold)/2?'critical':'low'};
       }).sort((a,b)=>['out','critical','low'].indexOf(a.level)-['out','critical','low'].indexOf(b.level)||a.item_name.localeCompare(b.item_name));
       res.json({current,history:history.rows});
@@ -148,12 +149,11 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
         pool.query(activityCTE+" SELECT type,COUNT(*)::int AS count FROM filtered GROUP BY type",args),
         pool.query(activityCTE+` SELECT type,unit,SUM(quantity) AS quantity FROM filtered WHERE quantity>0 GROUP BY type,unit
           UNION ALL SELECT type,count_unit AS unit,SUM(count_quantity) AS quantity FROM filtered WHERE count_quantity>0 GROUP BY type,count_unit`,args),
-        pool.query(`SELECT COUNT(*) FILTER (WHERE NOT physically_unavailable AND NOT(quantity=0 AND count_quantity=0)
-          AND ((minimum_stock>0 AND quantity<=minimum_stock) OR (minimum_count_quantity>0 AND count_quantity<=minimum_count_quantity)))::int AS low,
-          COUNT(*) FILTER (WHERE physically_unavailable OR (quantity=0 AND count_quantity=0))::int AS out
-          FROM inventory_items WHERE team_id=$1`,[req.user.teamId])
+        listStockLevels(pool,req.user.teamId)
       ]);
-      res.json({date,timezone:tz,activities:entries.rows,counts:summary.rows,quantities:totals.rows,stock:stock.rows[0],limit:500});
+      const stockSummary={low:stock.filter(i=>stockLevel(i.quantity,i.threshold)==='low').length,
+        out:stock.filter(i=>stockLevel(i.quantity,i.threshold)==='out').length};
+      res.json({date,timezone:tz,activities:entries.rows,counts:summary.rows,quantities:totals.rows,stock:stockSummary,limit:500});
     } catch { res.status(500).json({message:"Could not load daily activity."}); }
   });
   router.get("/:id", authenticate, allow("inventory_supervisor"), async (req,res) => {

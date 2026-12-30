@@ -1,5 +1,5 @@
 import pool from '../config/db.js';
-import { queueStockEmails, deliverStockEmails, listStockLevels, restockItems } from '../stock-email.js';
+import { queueStockEmails, deliverStockEmails } from '../stock-email.js';
 import { restockPdf } from '../restock-pdf.js';
 
 const { STOCK_EMAIL_PROVIDER, RESEND_API_KEY, STOCK_EMAIL_FROM, APP_URL }=process.env;
@@ -7,10 +7,9 @@ try {
   if(STOCK_EMAIL_PROVIDER!=='resend'||!RESEND_API_KEY||!STOCK_EMAIL_FROM||!APP_URL)
     throw new Error('Set the stock email provider, sender, API key and app URL.');
   await queueStockEmails(pool,APP_URL);
-  const levels=await listStockLevels(pool);
   await deliverStockEmails(pool,async message=>{
     const generated=new Date();
-    const attachment=restockPdf(restockItems(levels,message.team_id),generated);
+    const attachment=restockPdf(message.report_items,generated);
     const response=await fetch('https://api.resend.com/emails',{
       method:'POST',headers:{
         Authorization:'Bearer '+RESEND_API_KEY,
