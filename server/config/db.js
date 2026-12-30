@@ -16,7 +16,7 @@ const pool = new Pool({
     },
     max: 5,
     idleTimeoutMillis: 20000,
-    connectionTimeoutMillis: 60000,
+    connectionTimeoutMillis: 30000,
     keepAlive: true,
     allowExitOnIdle: true
 });

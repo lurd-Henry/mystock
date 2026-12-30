@@ -1,127 +1,30 @@
 import pool from '../config/db.js';
 import nodemailer from 'nodemailer';
-import { restockPdf } from '../restock-pdf.js';
+import { queueStockEmails, queueDailyStockEmails, deliverStockEmails, listStockLevels, restockItems } from '../stock-email.js';
+import { restockHtml, restockXlsx } from '../restock-report.js';
 
-import {
-  queueDailyStockEmails,
-  deliverStockEmails,
-  listStockLevels,
-  restockItems
-} from '../stock-email.js';
-
-import {
-  buildStockEmail,
-  buildStockExcel
-} from '../stock-report-format.js';
-
-const {
-  GMAIL_USER,
-  GMAIL_APP_PASSWORD,
-  APP_URL
-} = process.env;
-
+const GMAIL_USER=process.env.GMAIL_USER||'hackandtech2021@gmail.com';
+const { GMAIL_APP_PASSWORD, APP_URL }=process.env;
 try {
-  if (!GMAIL_USER || !GMAIL_APP_PASSWORD || !APP_URL) {
-    throw new Error('Missing email configuration');
-  }
-
-  console.log('Testing database connection...');
-
-  await pool.query('SELECT 1');
-
-  console.log('Database connection successful');
-
-  const mailer = nodemailer.createTransport({
-    host: 'smtp.gmail.com',
-    port: 465,
-    secure: true,
-    auth: {
-      user: GMAIL_USER,
-      pass: GMAIL_APP_PASSWORD.replace(/\s/g, '')
+  if(!GMAIL_APP_PASSWORD||!APP_URL)
+    throw new Error('Set GMAIL_APP_PASSWORD and APP_URL before running daily stock mail.');
+  const mailer=nodemailer.createTransport({host:'smtp.gmail.com',port:465,secure:true,auth:{user:GMAIL_USER,pass:GMAIL_APP_PASSWORD.replace(/\s/g,'')}});
+  await queueStockEmails(pool,APP_URL);
+  const queued=await queueDailyStockEmails(pool,APP_URL);
+  const levels=await listStockLevels(pool);
+  const delivery=await deliverStockEmails(pool,async message=>{
+    const generated=new Date();
+    const items=restockItems(levels,message.team_id);
+    const attachment=restockXlsx(items);
+    try {
+      await mailer.sendMail({from:`MyStock <${GMAIL_USER}>`,to:message.recipient,subject:message.subject,text:message.body,
+        html:restockHtml(items),messageId:`<${message.id}@mystock>`,attachments:[{filename:'list-of-items-for-restock-'+generated.toISOString().slice(0,10)+'.xlsx',content:attachment,contentType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}]});
+    } catch (error) {
+      console.error('Gmail delivery failed:', error.code || 'unknown', 'SMTP status:', error.responseCode || 'unavailable');
+      throw error;
     }
   });
-
-  // Queue the six-hour reports
-  const queued = await queueDailyStockEmails(
-    pool,
-    APP_URL
-  );
-
-  // Fetch current inventory
-  const levels = await listStockLevels(pool);
-
-  // Deliver each supervisor's report
-  const delivery = await deliverStockEmails(
-    pool,
-    async message => {
-      const date = new Date();
-
-      // Only include this restaurant's inventory
-      const items = restockItems(
-        levels,
-        message.team_id
-      );
-
-      // Generate HTML email
-      const html = buildStockEmail(
-        items,
-        APP_URL,
-        date
-      );
-
-      // Generate downloadable Excel attachment
-      const excel = await buildStockExcel(
-        items,
-        date
-      );
-
-      const reportDate = date
-        .toISOString()
-        .slice(0, 10);
-
-      await mailer.sendMail({
-        from: `MyStock <${GMAIL_USER}>`,
-
-        to: message.recipient,
-
-        subject: message.subject,
-
-        text: message.body,
-
-        html,
-
-        messageId: `<${message.id}@mystock>`,
-
-        attachments: [
-  {
-    filename: `MyStock-Report-${reportDate}.xlsx`,
-    content: excel,
-    contentType:
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-  },
-  {
-    filename: `MyStock-Report-${reportDate}.pdf`,
-    content: restockPdf(items, date),
-    contentType: 'application/pdf'
-  }
-]
-      });
-    }
-  );
-
-  console.log({
-    queued,
-    delivered: delivery.delivered,
-    failed: delivery.failed
-  });
-
-  if (delivery.failed) {
-    process.exitCode = 1;
-  }
-
-} catch (error) {
-  console.error('Stock email failed:', error.message);
-  process.exitCode = 1;
-} finally {
-  await pool.end();
-}
+  if(delivery.failed)throw new Error(`${delivery.failed} email${delivery.failed===1?'':'s'} could not be sent; they remain queued for retry.`);
+  console.log(`Daily stock digest run complete; ${queued} supervisor message${queued===1?'':'s'} queued, ${delivery.delivered} delivered.`);
+}catch(error){console.error('Daily stock email failed:',error.message);process.exitCode=1;}
+finally{await pool.end();}

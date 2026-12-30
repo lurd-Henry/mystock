@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { listStockLevels, stockLevel } from './stock-email.js';
 import { readKitchenDays } from "./kitchen-ledger.js";
 import { listKitchenIngredients } from "./fitmeals-registers.js";
 import { listBadStock, readIngredientDays } from "./ingredient-management.js";
@@ -106,15 +107,20 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
   });
   router.get("/alerts", authenticate, allow("inventory_supervisor","admin"), async (req,res) => {
     try {
-      const [current,history]=await Promise.all([
-        pool.query(`SELECT id,item_name,category,quantity,unit,count_quantity,count_unit,minimum_stock,minimum_count_quantity,
-          physically_unavailable,essential_item,inventory_alert_level(i) AS level FROM inventory_items i
-          WHERE team_id=$1 AND archived_at IS NULL AND inventory_alert_level(i)<>'resolved' ORDER BY
-          CASE inventory_alert_level(i) WHEN 'out' THEN 0 WHEN 'critical' THEN 1 ELSE 2 END,lower(item_name)`,[req.user.teamId]),
+      const [levels,inventory,history]=await Promise.all([
+        listStockLevels(pool),
+        pool.query(`SELECT * FROM inventory_items WHERE team_id=$1 AND archived_at IS NULL`,[req.user.teamId]),
         pool.query(`SELECT a.*,i.item_name FROM inventory_stock_alerts a JOIN inventory_items i ON i.id=a.item_id
           WHERE a.team_id=$1 ORDER BY a.created_at DESC LIMIT 100`,[req.user.teamId])
       ]);
-      res.json({current:current.rows,history:history.rows});
+      const byId=new Map(inventory.rows.map(i=>[i.id,i]));
+      const current=levels.filter(i=>i.team_id===req.user.teamId&&stockLevel(i.quantity,i.threshold)!=='ok').map(i=>{
+        const id=i.item_key.startsWith('inventory:')?i.item_key.slice(10):null;
+        return {...(byId.get(id)||{}),id:id||i.item_key,alert_key:i.item_key,item_name:i.name,category:i.category,
+          alert_quantity:i.quantity,alert_unit:i.unit,alert_threshold:i.threshold,
+          level:stockLevel(i.quantity,i.threshold)==='out'?'out':Number(i.quantity)<=Number(i.threshold)/2?'critical':'low'};
+      }).sort((a,b)=>['out','critical','low'].indexOf(a.level)-['out','critical','low'].indexOf(b.level)||a.item_name.localeCompare(b.item_name));
+      res.json({current,history:history.rows});
     } catch {res.status(500).json({message:"Could not load stock alerts."});}
   });
   router.get("/activity", authenticate, allow("inventory_supervisor","admin","chef"), async (req,res) => {

@@ -28,6 +28,41 @@ export function consolidateStockLevels(rows) {
   }
   return [...groups.values()];
 }
+const normalizedName=name=>String(name||'').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const containsName=(a,b)=>!!a&&!!b&&(` ${a} `.includes(` ${b} `)||` ${b} `.includes(` ${a} `));
+const unitKey=unit=>{
+  const u=String(unit||'').trim().toLowerCase();
+  if(['piece','pieces','pcs','pc'].includes(u))return 'pieces';
+  return u.replace(/s$/,'');
+};
+// Kitchen balances represent stock already withdrawn from the store. Only
+// suppress a store alert when comparable kitchen stock is still above its limit.
+export function kitchenAwareAlerts(rows) {
+  const kitchen=rows.filter(r=>r.item_key.startsWith('kitchen:'));
+  const ordinary=rows.filter(r=>!r.item_key.startsWith('kitchen:'));
+  const assigned=new Map();
+  for(const k of kitchen){
+    const linked=i=>i.item_key===`inventory:weight:${k.item_key.split(':')[1]}`||i.item_key===`inventory:count:${k.item_key.split(':')[1]}`;
+    const candidates=ordinary.filter(i=>i.team_id===k.team_id&&unitKey(k.unit)===unitKey(i.unit)&&
+      (linked(i)||containsName(normalizedName(i.name),normalizedName(k.name))));
+    candidates.sort((a,b)=>{
+      return Number(linked(b))-Number(linked(a))||normalizedName(b.name).length-normalizedName(a.name).length;
+    });
+    if(candidates.length)assigned.set(k,candidates[0]);
+  }
+  const result=[];
+  for(const item of ordinary){
+    const matches=kitchen.filter(k=>assigned.get(k)===item);
+    if(!matches.length){result.push(item);continue;}
+    const quantity=matches.reduce((sum,k)=>sum+Number(k.quantity||0),0);
+    const threshold=matches.reduce((sum,k)=>sum+Number(k.threshold||0),0);
+    // Include the store balance, in the same unit, in the total available.
+    result.push({...item,quantity:Number(item.quantity||0)+quantity,
+      threshold:threshold+(Number(item.quantity)>0?Number(item.threshold||0):0)});
+  }
+  for(const k of kitchen)if(!assigned.has(k))result.push(k);
+  return result;
+}
 export async function listStockLevels(pool) {
   const date=lagosDate();
   const teams=(await pool.query('SELECT id FROM teams')).rows;
@@ -49,7 +84,7 @@ export async function listStockLevels(pool) {
     UNION ALL SELECT b.team_id,'kitchen:'||b.item_id||':'||COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END),
       b.item_name,CASE WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight' THEN b.weight_unit ELSE b.count_unit END,
       SUM(GREATEST(0,d.opening_portions+d.prepared_portions-d.used_portions)),
-      SUM(CASE WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight' THEN b.weight ELSE b.item_count END)/2,
+      SUM(CASE WHEN b.parent_batch_id IS NOT NULL THEN 0 WHEN COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)='weight' THEN b.weight ELSE b.item_count END)/4,
       'Kitchen usage' AS category
     FROM kitchen_usage_batches b JOIN LATERAL (
       SELECT d.opening_portions,d.prepared_portions,d.used_portions,d.portion_basis FROM kitchen_usage_days d
@@ -57,7 +92,11 @@ export async function listStockLevels(pool) {
     ) d ON TRUE JOIN inventory_items i ON i.id=b.item_id AND i.archived_at IS NULL
     GROUP BY b.team_id,b.item_id,b.item_name,b.weight_unit,b.count_unit,
       COALESCE(d.portion_basis,CASE WHEN b.weight>0 THEN 'weight' ELSE 'count' END)`,[date])).rows;
-  return consolidateStockLevels(rows);
+  // Keep separate measurements until kitchen matching has been evaluated.
+  const inventoryRows=rows.filter(r=>/^(weight|count):/.test(r.item_key));
+  const otherRows=rows.filter(r=>!/^(weight|count):/.test(r.item_key));
+  const combined=kitchenAwareAlerts([...inventoryRows.map(r=>({...r,item_key:'inventory:'+r.item_key})),...otherRows]);
+  return consolidateStockLevels(combined.map(r=>({...r,item_key:r.item_key.replace(/^inventory:(weight|count):/,'$1:')})));
 }
 export function restockItems(items,team) {
   return items.filter(i=>i.team_id===team&&stockLevel(i.quantity,i.threshold)!=='ok')

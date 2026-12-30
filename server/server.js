@@ -11,7 +11,7 @@ import { createStaffPermissionsRouter } from "./staff-permissions.js";
 import { createInventoryWorkflows, lockInventoryName, inventoryEvent, convertStockUnits } from "./inventory-workflows.js";
 import { createDailySupplyRouter, createDailyPurchaseRouter, saveDailyRegister } from "./daily-supply.js";
 import { listIngredients, listKitchenSupplies, listKitchenIngredients, importFitMeals } from "./fitmeals-registers.js";
-import { readKitchenDays, updateKitchenDay, recordReceivedUsage } from "./kitchen-ledger.js";
+import { readKitchenDays, updateKitchenDay, recordReceivedUsage, splitKitchenStock } from "./kitchen-ledger.js";
 import { addIngredient, archiveIngredient, deductIngredient, recordBadStock, processBadStock, listBadStock, adjustKitchenSupply, setIngredientDailyUsage, restockIngredient } from "./ingredient-management.js";
 import { addMeal, recordMealProduction } from "./meal-production.js";
 
@@ -312,6 +312,8 @@ app.post("/api/inventory/:id/withdraw", authenticate, allow("chef"), async (req,
                 return res.json(await recordMealProduction(pool,req.user.teamId,req.user.sub,req.body.values||{}));
             if (req.body.kitchenAction==="receivedUsage")
                 return res.json(await recordReceivedUsage(pool,req.user.teamId,req.user.sub,req.params.id,req.body.values||{}));
+            if (req.body.kitchenAction==="splitStock")
+                return res.json(await splitKitchenStock(pool,req.user.teamId,req.user.sub,req.body.values?.dayId,req.body.values||{}));
             if (req.body.kitchenAction==="updateDay")
                 return res.status(409).json({message:"Record meal production to account for ingredient use."});
             if (req.body.kitchenAction==="ingredientUsage")

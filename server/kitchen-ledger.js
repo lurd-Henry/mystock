@@ -114,6 +114,31 @@ export async function updateKitchenDay(pool,teamId,actorId,dayId,{total,used,ver
   });
 }
 
+export async function splitKitchenStock(pool,teamId,actorId,dayId,{name,quantity,version}) {
+  const title=String(name||'').trim(),amount=Number(quantity);
+  if(!title||title.length>150||!Number.isFinite(amount)||amount<=0||amount>=1e9||
+    Math.abs(amount*1000-Math.round(amount*1000))>0.0001)throw new Error('Enter a title and a positive quantity.');
+  return withLedger(pool,teamId,async(db,today)=>{
+    const day=(await db.query(daySelect+' WHERE b.team_id=$1 AND d.id=$2 FOR UPDATE OF d',[teamId,dayId])).rows[0];
+    if(!day||day.usage_date!==today||day.version!==version)throw new Error('This kitchen entry changed or is from a previous day. Refresh and try again.');
+    const basis=day.portion_basis||(Number(day.weight)>0?'weight':'count');
+    if(basis==='count'&&!Number.isInteger(amount))throw new Error('Enter a whole count.');
+    if(amount>closingBalance(day))throw new Error('Split quantity exceeds the remaining stock.');
+    const fromPrepared=Math.min(amount,Number(day.prepared_portions));
+    const opening=Number(day.opening_portions)-(amount-fromPrepared),prepared=Number(day.prepared_portions)-fromPrepared;
+    if(opening<0)throw new Error('Invalid split balance.');
+    const child=(await db.query(`INSERT INTO kitchen_usage_batches(team_id,item_id,parent_batch_id,item_name,weight,weight_unit,item_count,count_unit,
+      received_by,recorded_by,received_at,received_date) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,NOW(),$10::date) RETURNING id`,
+      [teamId,day.item_id,day.batch_id,title,basis==='weight'?amount:0,day.weight_unit,basis==='count'?amount:0,day.count_unit,actorId,today])).rows[0];
+    await db.query(`UPDATE kitchen_usage_days SET opening_portions=$2,prepared_portions=$3,version=version+1,updated_at=NOW() WHERE id=$1`,[day.id,opening,prepared]);
+    await db.query(`INSERT INTO kitchen_usage_days(batch_id,usage_date,opening_portions,prepared_portions,portion_basis)
+      VALUES($1,$2::date,0,$3,$4)`,[child.id,today,amount,basis]);
+    await db.query(`INSERT INTO kitchen_stock_splits(team_id,source_batch_id,child_batch_id,quantity,basis,created_by)
+      VALUES($1,$2,$3,$4,$5,$6)`,[teamId,day.batch_id,child.id,amount,basis,actorId]);
+    return {ok:true,batchId:child.id};
+  });
+}
+
 // Stock was already transferred to the kitchen. Record meal usage of its
 // portions without deducting the original inventory a second time.
 export async function recordReceivedUsage(pool,teamId,actorId,dayId,input={}) {
