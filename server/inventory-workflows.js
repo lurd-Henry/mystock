@@ -123,7 +123,12 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
       res.json({chefs:rows});
     } catch { res.status(500).json({message:"Could not load chefs."}); }
   });
-  router.get("/stock-export", authenticate, allow("inventory_supervisor","admin"), async (req,res) => {
+  router.get("/stock-export", authenticate, (req,res,next) => {
+    // Inventory is already viewable by signed-in staff. Ingredient exports
+    // remain limited to the roles that can open the ingredient register.
+    if(req.query.kind==='ingredients')return allow("inventory_supervisor","admin")(req,res,next);
+    next();
+  }, async (req,res) => {
     if(!['inventory','ingredients'].includes(req.query.kind))return res.status(400).json({message:"Choose a valid stock register."});
     try { res.json({rows:await stockExport(pool,req.user.teamId,req.query.kind)}); }
     catch { res.status(500).json({message:"Could not prepare the stock export."}); }
