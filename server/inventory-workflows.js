@@ -7,6 +7,7 @@ import { mealProductionData } from "./meal-production.js";
 import { deductionReport, reportRange } from './stock-reporting.js';
 import { destinations, purchaseMatches, lockStockDestination } from './purchase-matching.js';
 import { proteinReview, saveProteinClassification } from './protein-classification-store.js';
+import { stockExport } from './stock-export.js';
 
 export const normalizeName = value => String(value || "").trim().replace(/\s+/g, " ").toLowerCase();
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -121,6 +122,11 @@ export function createInventoryWorkflows({ pool, authenticate, allow }) {
       const {rows}=await pool.query("SELECT id,full_name FROM users WHERE team_id=$1 AND role='chef' AND is_active=TRUE ORDER BY full_name",[req.user.teamId]);
       res.json({chefs:rows});
     } catch { res.status(500).json({message:"Could not load chefs."}); }
+  });
+  router.get("/stock-export", authenticate, allow("inventory_supervisor","admin"), async (req,res) => {
+    if(!['inventory','ingredients'].includes(req.query.kind))return res.status(400).json({message:"Choose a valid stock register."});
+    try { res.json({rows:await stockExport(pool,req.user.teamId,req.query.kind)}); }
+    catch { res.status(500).json({message:"Could not prepare the stock export."}); }
   });
   router.get("/protein-classifications", authenticate, allow("inventory_supervisor","admin"), async (req,res) => {
     try { res.json(await proteinReview(pool,req.user.teamId)); }

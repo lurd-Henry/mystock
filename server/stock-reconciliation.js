@@ -10,7 +10,7 @@ export function measurement(unit){
   return units[raw]||[raw.replace(/s$/,''),1];
 }
 
-export async function listReconciledStock(pool,teamId=null,{materialize=true}={}){
+export async function listReconciledStock(pool,teamId=null,{materialize=true,includeAll=false}={}){
   const teams=(await pool.query('SELECT id FROM teams WHERE ($1::uuid IS NULL OR id=$1)',[teamId])).rows;
   const dateParts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Lagos',year:'numeric',month:'2-digit',day:'2-digit'})
     .formatToParts(new Date()).map(p=>[p.type,p.value]));
@@ -21,12 +21,12 @@ export async function listReconciledStock(pool,teamId=null,{materialize=true}={}
       unit,CASE WHEN physically_unavailable THEN 0 ELSE quantity END AS quantity,minimum_stock AS threshold,
       category,'inventory' AS location,NULL::text AS "sourceName",0::numeric AS baseline,stock_identity_id::text AS "identityId"
     FROM inventory_items WHERE archived_at IS NULL AND unit IS NOT NULL
-      AND (quantity>0 OR minimum_stock>0 OR initial_weight>0) AND ($1::uuid IS NULL OR team_id=$1)
+      AND (($3::boolean AND COALESCE(count_quantity,0)=0 AND COALESCE(minimum_count_quantity,0)=0 AND COALESCE(initial_count,0)=0) OR quantity>0 OR minimum_stock>0 OR initial_weight>0) AND ($1::uuid IS NULL OR team_id=$1)
     UNION ALL
     SELECT team_id,id::text,COALESCE((SELECT display_name FROM stock_identities s WHERE s.id=inventory_items.stock_identity_id),item_name),
       count_unit,CASE WHEN physically_unavailable THEN 0 ELSE count_quantity END,minimum_count_quantity,category,'inventory',NULL,0,stock_identity_id::text
     FROM inventory_items WHERE archived_at IS NULL AND count_unit IS NOT NULL
-      AND (count_quantity>0 OR minimum_count_quantity>0 OR initial_count>0) AND ($1::uuid IS NULL OR team_id=$1)
+      AND (($3::boolean AND (unit IS NULL OR COALESCE(count_quantity,0)>0)) OR count_quantity>0 OR minimum_count_quantity>0 OR initial_count>0) AND ($1::uuid IS NULL OR team_id=$1)
     UNION ALL
     SELECT i.team_id,i.id::text,COALESCE(si.display_name,i.name),i.stock_unit,i.stock_quantity,COALESCE(i.low_stock_threshold,(
       SELECT m.new_quantity/2 FROM ingredient_stock_movements m WHERE m.ingredient_id=i.id
@@ -51,7 +51,7 @@ export async function listReconciledStock(pool,teamId=null,{materialize=true}={}
       ORDER BY d.usage_date DESC LIMIT 1) d ON TRUE
     WHERE (i.archived_at IS NULL OR i.merged_into_id IS NOT NULL)
       AND b.received_date<=$2::date AND ($1::uuid IS NULL OR b.team_id=$1)
-  `,[teamId,date]);
+  `,[teamId,date,includeAll]);
   const aliases=(await pool.query('SELECT team_id,alias,canonical_name FROM ingredient_aliases WHERE ($1::uuid IS NULL OR team_id=$1)',[teamId])).rows;
   const classifications=(await pool.query('SELECT team_id,product_key,parent_category FROM stock_protein_classifications WHERE ($1::uuid IS NULL OR team_id=$1)',[teamId])).rows;
   return reconcileStock(rows,aliases,classifications);
@@ -151,7 +151,7 @@ export function reconcileStock(records,aliases=[],classifications=[]){
     let g=groups.get(key);
     if(!g){g={team_id:r.team_id,item_key:`group:${name}:${unit}`,name:r.name,unit,quantity:0,inventoryQuantity:0,kitchenQuantity:0,
       threshold:null,thresholdPriority:-1,kitchenBaseline:0,inventoryPresent:false,kitchenPresent:false,
-      inventoryThreshold:null,kitchenThreshold:null,category:r.category||'',inventoryIds:[],locations:[]};groups.set(key,g);}
+      inventoryThreshold:null,kitchenThreshold:null,category:r.category||'',inventoryIds:[],ingredientIds:[],kitchenIds:[],locations:[]};groups.set(key,g);}
     const q=Number(r.quantity)*factor;
     if(q<0)continue;
     g.quantity+=q;
@@ -167,7 +167,9 @@ export function reconcileStock(records,aliases=[],classifications=[]){
       priority===g.thresholdPriority&&Number(r.threshold)*factor>g.threshold)){
       g.threshold=Number(r.threshold)*factor;g.thresholdPriority=priority;
     }
-    if(r.location==='ingredient')g.ingredientQuantity=(g.ingredientQuantity||0)+q;
+    if(r.location==='ingredient'){g.ingredientQuantity=(g.ingredientQuantity||0)+q;
+      if(!g.ingredientIds.includes(r.sourceId))g.ingredientIds.push(r.sourceId);}
+    if(r.location==='kitchen'&&!g.kitchenIds.includes(r.sourceId))g.kitchenIds.push(r.sourceId);
   }
   const rank={out:2,low:1,ok:0};
   const chosen=new Map();
