@@ -3,6 +3,7 @@ import { ArrowDownLeft, ArrowUpRight, Boxes, Maximize2, Minimize2, Plus, Search,
 import './stock-inventory.css';
 import api from './api.js';
 import { CategoryField, StorageField } from './InventoryFields.jsx';
+import StockExcelDownload from './StockExcelDownload.jsx';
 
 const countUnits = ['pieces', 'crate', 'bag', 'carton', 'pack', 'bottle', 'basket'];
 const number = value => Number(value || 0).toLocaleString('en-NG', { maximumFractionDigits: 3 });
@@ -40,7 +41,9 @@ export function InventoryView({ auth, items, loading, onAdd, onReceive, onWithdr
   const low = items.filter(x => x.stock_status === 'Low on Stock').length;
   const out = items.filter(x => x.stock_status === 'Out of Stock').length;
   return <div className="content stock-simple">
-    <div className="page-title"><div><div className="kicker">RESTAURANT INVENTORY</div><h1>Stock on hand<span>.</span></h1><p>Track current quantities and automatically identify low stock.</p></div>{supervisor && <button className="primary" onClick={onAdd}><Plus size={17}/> Add item</button>}</div>
+    <div className="page-title stock-page-title"><div><div className="kicker">RESTAURANT INVENTORY</div><h1>Stock on hand<span>.</span></h1><p>Track current quantities and automatically identify low stock.</p></div>
+      <div className="stock-page-actions"><StockExcelDownload token={auth.token} kind="inventory"/>
+        {supervisor && <button className="primary" onClick={onAdd}><Plus size={17}/> Add item</button>}</div></div>
     <div className="stats">{[['TOTAL ITEMS', items.length], ['LOW STOCK', low], ['OUT OF STOCK', out]].map(([label, value], i) => <div className={'stat stock-stat-' + i} key={label}><small>{label}</small><strong>{value}</strong></div>)}</div>
     <section className="inventory" ref={panel}>
       <div className="inventory-head"><div><h2>Inventory items</h2><p>Low stock limits are one quarter of the first amount added.</p></div><button className="fullscreen-button" onClick={toggleFullscreen}>{fullscreen ? <Minimize2 size={15}/> : <Maximize2 size={15}/>} {fullscreen ? 'Exit full screen' : 'Full screen'}</button></div>
